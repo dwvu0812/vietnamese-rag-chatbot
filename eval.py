@@ -1,0 +1,174 @@
+"""Do hieu qua RAG that cua API, bang cau hoi that.
+
+Muc dich
+--------
+README noi RAG co citation that, nhung nha tuyen dung muon thay so lieu.
+Script nay hoi API dang chay (mac dinh http://127.0.0.1:8000) 4 cau,
+roi in ra tung cau: co retrieve duoc chunk khong, co bao nhieu citation,
+cau tra loi co chua tu khoa mong doi khong, va cau ngoai tai lieu thi
+chatbot co noi thang "khong biet" khong.
+
+Chay
+-----
+    uvicorn main:app --reload        # terminal 1: chay API
+    python ingest.py --reset         # terminal 2: nap docs/ vao Chroma truoc
+    python eval.py                   # terminal 2: do, in bang ket qua
+    python eval.py --out eval-results.json   # luu ket qua dang JSON
+
+Khong can key: script chi goi API qua HTTP, key nam trong .env cua server.
+Thoat code 0 neu tat ca cau trong tai lieu deu retrieve duoc + chua tu
+khoa, va cau ngoai tai lieu duoc tu choi dung; nguoc lai thoat code 1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from dataclasses import dataclass
+
+import httpx
+
+# Cau hoi lay tu docs/gioi-thieu.md, file tai lieu mau duy nhat cua project.
+# "keywords" la nhung tu ma cau tra loi dung phai co; "dont_know" danh dau
+# cau ngoai tai lieu, chatbot phai noi khong biet thay vi bia ra.
+QUESTIONS: list[dict] = [
+    {
+        "question": "RAG là gì?",
+        "keywords": ["Retrieval", "tài liệu"],
+        "expect_retrieved": True,
+    },
+    {
+        "question": "Quy trình RAG có mấy bước chính?",
+        # Dap an dung co the la "3 bước chính" (so) hoac "ba bước" (chu),
+        # ca hai deu tinh la dung; khong doi hoi phai ke ten tung buoc.
+        "keywords": ["3 bước", "ba bước"],
+        "expect_retrieved": True,
+    },
+    {
+        "question": "Chunk là gì?",
+        "keywords": ["chunk"],
+        "expect_retrieved": True,
+    },
+    {
+        "question": "Thủ đô của Pháp là gì?",
+        "keywords": [],
+        "expect_retrieved": False,  # chi de ghi nhan, khong phai tieu chi dat/rot
+        "dont_know": True,
+    },
+]
+
+
+@dataclass
+class Result:
+    question: str
+    retrieved: bool
+    n_citations: int
+    sources: list[str]
+    keyword_hit: bool | None
+    refused: bool | None
+    latency_s: float
+    answer: str
+
+    def to_dict(self) -> dict:
+        return {
+            "question": self.question,
+            "retrieved": self.retrieved,
+            "n_citations": self.n_citations,
+            "sources": self.sources,
+            "keyword_hit": self.keyword_hit,
+            "refused": self.refused,
+            "latency_s": round(self.latency_s, 2),
+            "answer": self.answer,
+        }
+
+
+def ask(client: httpx.Client, base_url: str, question: str) -> dict:
+    resp = client.post(f"{base_url}/chat", json={"question": question}, timeout=90)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def run(base_url: str) -> list[Result]:
+    results: list[Result] = []
+    # trust_env=False: khong doc proxy tu bien moi truong cua may.
+    # API chay tren localhost, phai goi thang, khong di qua proxy.
+    with httpx.Client(trust_env=False) as client:
+        for q in QUESTIONS:
+            start = time.perf_counter()
+            body = ask(client, base_url, q["question"])
+            latency = time.perf_counter() - start
+            answer = body.get("answer", "")
+            citations = body.get("citations", [])
+            keywords = q.get("keywords", [])
+            results.append(
+                Result(
+                    question=q["question"],
+                    retrieved=bool(body.get("retrieved")),
+                    n_citations=len(citations),
+                    sources=[c.get("source", "?") for c in citations],
+                    keyword_hit=(
+                        any(k.lower() in answer.lower() for k in keywords)
+                        if keywords
+                        else None
+                    ),
+                    refused=(
+                        "không biết" in answer.lower()
+                        if q.get("dont_know")
+                        else None
+                    ),
+                    latency_s=latency,
+                    answer=answer,
+                )
+            )
+    return results
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Do RAG that: retrieval + citations.")
+    parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--out", default=None, help="Ghi ket qua ra file JSON.")
+    args = parser.parse_args()
+
+    try:
+        results = run(args.base_url.rstrip("/"))
+    except httpx.HTTPError as exc:
+        print(f"Khong goi duoc API o {args.base_url}: {exc}", file=sys.stderr)
+        print("Hay chay server truoc: uvicorn main:app --reload", file=sys.stderr)
+        return 2
+
+    print(f"{'Cau hoi':<38} {'retrieved':<10} {'citations':<10} {'tu khoa':<8} {'tu choi':<8} {'giay':<6}")
+    ok = True
+    for r, q in zip(results, QUESTIONS):
+        keyword = "-" if r.keyword_hit is None else ("co" if r.keyword_hit else "KHONG")
+        refused = "-" if r.refused is None else ("co" if r.refused else "KHONG")
+        print(
+            f"{r.question[:36]:<38} {str(r.retrieved):<10} {r.n_citations:<10} "
+            f"{keyword:<8} {refused:<8} {r.latency_s:<6.1f}"
+        )
+        if q.get("expect_retrieved") and not r.retrieved:
+            ok = False
+        if r.keyword_hit is False:
+            ok = False
+        if r.refused is False:
+            ok = False
+
+    in_doc = [r for r, q in zip(results, QUESTIONS) if q.get("expect_retrieved")]
+    refused_ok = [r for r in results if r.refused is True]
+    out_doc = [r for r, q in zip(results, QUESTIONS) if q.get("dont_know")]
+    print(
+        f"\nTong ket: {sum(r.retrieved for r in in_doc)}/{len(in_doc)} cau trong tai lieu "
+        f"retrieve duoc; {sum(r.keyword_hit is True for r in in_doc)}/{len(in_doc)} "
+        f"cau tra loi chua tu khoa; {len(refused_ok)}/{len(out_doc)} cau ngoai tai lieu "
+        "duoc tu choi dung (noi khong biet)."
+    )
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump([r.to_dict() for r in results], f, ensure_ascii=False, indent=2)
+        print(f"Da ghi {args.out}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

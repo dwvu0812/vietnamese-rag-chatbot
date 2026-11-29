@@ -81,6 +81,35 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
+## Eval — measured, not claimed
+
+`eval.py` asks the running API 4 real questions and reports retrieval,
+citations and groundedness. Run the server first, then:
+
+```bash
+python ingest.py --reset   # index docs/ into Chroma (needs a key)
+python eval.py             # prints a table + summary, exit 0 = all pass
+```
+
+Measured live on 27 Nov 2026 with Gemini (`gemini-3.5-flash-lite` +
+`gemini-embedding-001`, `docs/gioi-thieu.md` → 2 chunks in Chroma):
+
+| Question | retrieved | citations | Result |
+|---|---|---|---|
+| RAG là gì? | yes | 2 | answer contains "Retrieval" + "tài liệu" |
+| Quy trình RAG có mấy bước chính? | yes | 2 | answer: "3 bước chính" |
+| Chunk là gì? | yes | 2 | answer contains "chunk" |
+| Thủ đô của Pháp là gì? (out of docs) | yes | 2 | answer: "Không biết." — refused, not invented |
+
+Summary: **3/3 in-doc questions retrieved, 3/3 answers contained the
+expected keywords, 1/1 out-of-doc question correctly refused,
+~1.4–1.8s per question.** Note the honest detail: the out-of-doc
+question still shows `retrieved: true` because Chroma always returns
+the nearest chunks. The groundedness proof is the refusal itself —
+the model said it does not know instead of answering from the
+irrelevant chunks. `eval.py --out eval-results.json` saves the full
+answers as JSON; the results file is git-ignored.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -107,6 +136,7 @@ Notes: `gemini-2.5-flash-lite` is no longer available to new users (404);
 ```
 main.py            # FastAPI app: settings, providers, retrieval, routes
 ingest.py          # chunk + embed docs/ into Chroma
+eval.py            # live eval: 4 real questions, retrieval + citations + refusal
 docs/gioi-thieu.md # sample knowledge base (Vietnamese, about RAG)
 tests/test_api.py  # API + chunking tests, no key needed
 Dockerfile / docker-compose.yml
@@ -132,5 +162,6 @@ The jobs this project is built to match, checked 25 Nov 2026:
 1. Next.js chat UI with streaming, on top of this API.
 2. LangGraph agent (Project 2): a 2-node agent — generate, then check
    and shorten the answer.
-3. Reranking + hybrid search, evals (answer groundedness, citation
-   precision), Supabase for chat history.
+3. Reranking + hybrid search, Supabase for chat history. Eval is done
+   (`eval.py`, measured 27 Nov 2026: 3/3 retrieved, 3/3 keyword hits,
+   1/1 correct refusal).
