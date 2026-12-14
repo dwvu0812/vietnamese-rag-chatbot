@@ -1,5 +1,9 @@
 # Vietnamese RAG Chatbot — FastAPI + Gemini / OpenAI
 
+[![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
+
+Tests: 9 pytest tests in tests/test_api.py, run by GitHub Actions CI on every push and pull request to main.
+
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
 actually hire for: FastAPI, a real LLM, RAG with citations, tests, Docker
