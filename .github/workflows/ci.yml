@@ -20,3 +20,27 @@ jobs:
         run: python -m compileall main.py ingest.py
       - name: Run tests
         run: pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t vietnamese-rag-chatbot:ci .
+      - name: Report image size
+        run: docker images vietnamese-rag-chatbot:ci --format "{{.Repository}}:{{.Tag}} {{.Size}}"
+      - name: Run container
+        run: docker run -d --name rag-ci -p 8000:8000 vietnamese-rag-chatbot:ci
+      - name: Wait for /health
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs rag-ci
+          exit 1
+      - name: Smoke /ready without an API key
+        run: curl -fsS http://127.0.0.1:8000/ready
+      - name: Container logs on failure
+        if: failure()
+        run: docker logs rag-ci
