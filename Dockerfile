@@ -4,15 +4,15 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 app
-USER app
 WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py ingest.py entrypoint.sh ./
-RUN chmod +x entrypoint.sh
 COPY docs ./docs
+RUN chmod +x entrypoint.sh && chown -R app:app /app
+USER app
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
