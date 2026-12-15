@@ -191,6 +191,30 @@ class ChatResponse(BaseModel):
     citations: list[Citation] = []
     model: str
     retrieved: bool = False
+    # True only for a grounded refusal: chunks were retrieved but the
+    # documents do not cover the question. Clients (and eval.py) read
+    # this flag instead of parsing the answer text for "khong biet".
+    # A refusal always carries citations=[] — the retrieved chunks did
+    # not support an answer, so citing them would be misleading.
+    refused: bool = False
+
+
+# The exact sentence the grounded prompt tells the model to reply with
+# when the documents do not cover the question. Detection accepts this
+# sentence plus the two short forms models actually produce ("Khong
+# biet." was the live answer in the 27 Nov eval), normalised for case
+# and trailing punctuation — nothing fuzzier, so a real answer that
+# merely mentions not knowing is never flagged as a refusal.
+UNKNOWN_ANSWER = "Tôi không biết dựa trên tài liệu được cung cấp."
+_UNKNOWN_FORMS = {
+    "tôi không biết dựa trên tài liệu được cung cấp",
+    "tôi không biết",
+    "không biết",
+}
+
+
+def _is_refusal(answer: str) -> bool:
+    return answer.strip().casefold().rstrip(".!") in _UNKNOWN_FORMS
 
 
 class HealthResponse(BaseModel):
@@ -534,8 +558,8 @@ def chat(
         )
         system_prompt = (
             "Tra loi ngan gon, tieng Viet, chi dua tren tai lieu duoi day. "
-            "Neu tai lieu khong co thong tin thi noi thang la khong biet, "
-            "dung doan mo.\n\n"
+            "Neu tai lieu khong co thong tin, tra loi dung mot cau duy nhat: "
+            f'"{UNKNOWN_ANSWER}" Dung doan mo.\n\n'
             f"{context}"
         )
     else:
@@ -543,12 +567,20 @@ def chat(
         system_prompt = "Tra loi ngan gon, tieng Viet, dung nhu cau hoi."
 
     answer = provider.generate(system_prompt, question)
+    # Only a grounded answer can refuse: without retrieval the model
+    # answers from its own knowledge and was never told the sentinel.
+    refused = retrieved and _is_refusal(answer)
     return ChatResponse(
-        answer=answer,
-        citations=[
-            Citation(source=c.source, chunk=c.chunk_index, text=c.text)
-            for c in chunks
-        ],
+        answer=UNKNOWN_ANSWER if refused else answer,
+        citations=(
+            []
+            if refused
+            else [
+                Citation(source=c.source, chunk=c.chunk_index, text=c.text)
+                for c in chunks
+            ]
+        ),
         model=provider.name,
         retrieved=retrieved,
+        refused=refused,
     )

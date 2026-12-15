@@ -64,6 +64,7 @@ def test_chat_without_retrieval_returns_empty_citations():
     body = resp.json()
     assert body["citations"] == []
     assert body["retrieved"] is False
+    assert body["refused"] is False
     assert "RAG là gì?" in body["answer"]
 
 
@@ -77,6 +78,32 @@ def test_chat_with_retrieval_returns_real_citations():
     assert len(body["citations"]) == 1
     assert body["citations"][0]["source"] == "docs/gioi-thieu.md"
     assert body["citations"][0]["chunk"] == 0
+    assert body["refused"] is False
+
+
+class RefusingProvider:
+    name = "fake:refusing"
+
+    def generate(self, system_prompt: str, question: str) -> str:
+        # The short form the live model produced in the 27 Nov eval.
+        return "Không biết."
+
+
+def test_chat_grounded_refusal_is_structured():
+    # Chunks were retrieved but do not cover the question: the client
+    # must see refused=true and no citations, without parsing text.
+    chunks = [RetrievedChunk("docs/gioi-thieu.md", 0, "RAG la Retrieval")]
+    app.dependency_overrides[main.get_llm_provider] = lambda: RefusingProvider()
+    app.dependency_overrides[main.get_retriever] = lambda: FakeRetriever(chunks)
+    resp = TestClient(app).post(
+        "/chat", json={"question": "Thủ đô của Pháp là gì?"}
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["refused"] is True
+    assert body["retrieved"] is True
+    assert body["citations"] == []
+    assert body["answer"] == main.UNKNOWN_ANSWER
 
 
 def test_chat_invalid_body_without_key_returns_500():

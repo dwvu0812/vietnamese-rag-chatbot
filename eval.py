@@ -113,11 +113,16 @@ def run(base_url: str) -> list[Result]:
                         if keywords
                         else None
                     ),
+                    # Prefer the structured flag; fall back to parsing
+                    # the answer text only for servers older than the
+                    # refused field.
                     refused=(
-                        "không biết" in answer.lower()
-                        if q.get("dont_know")
-                        else None
-                    ),
+                        bool(body["refused"])
+                        if "refused" in body
+                        else "không biết" in answer.lower()
+                    )
+                    if q.get("dont_know")
+                    else None,
                     latency_s=latency,
                     answer=answer,
                 )

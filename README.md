@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 9 pytest tests in tests/test_api.py, run by GitHub Actions CI on every push and pull request to main.
+Tests: 10 pytest tests in tests/test_api.py, run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -20,7 +20,8 @@ and CI, not a notebook demo.
   "answer": "...",
   "citations": [{"source": "docs/gioi-thieu.md", "chunk": 0, "text": "..."}],
   "model": "gemini:gemini-3.5-flash-lite",
-  "retrieved": true
+  "retrieved": true,
+  "refused": false
 }
 ```
 
@@ -28,7 +29,9 @@ The RAG flow: `docs/*.md` → chunk (500 chars, 50 overlap) → embed
 (Gemini `gemini-embedding-001`, or OpenAI `text-embedding-3-small`) →
 Chroma → top-3 chunks retrieved per question → grounded answer with
 real citations. If the documents do not cover the question, the model
-is told to say it does not know instead of inventing an answer. If
+is told to reply with one exact sentence instead of inventing an
+answer, and the API returns `refused: true` with `citations: []` —
+clients read the flag, never parse the answer text. If
 Chroma is missing or empty, `/chat` still answers from the LLM alone
 with `citations: []` — a broken vector store never takes the API down.
 
