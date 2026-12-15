@@ -50,9 +50,13 @@ with `citations: []` — a broken vector store never takes the API down.
   never leaks a stack trace, `.env` and `chroma_db/` git-ignored.
 - **Tests + CI:** `pytest` suite with fake LLM provider and fake
   retriever (no key, no Chroma needed); GitHub Actions runs
-  compile check + tests on every push.
+  compile check + tests, then builds the Docker image and
+  smoke-checks `/health` and `/ready` in the container, on every push.
 - **Deploy:** `Dockerfile` (Python 3.12-slim, non-root user,
   healthcheck) and `docker-compose.yml` with a persistent Chroma volume.
+  The image is build-verified in CI (run #8, 2026-12-15): 941 MB —
+  ChromaDB and its ML dependencies dominate the size — with `/health`
+  and `/ready` smoke-checked in the running container without an API key.
 
 ## Quickstart
 
