@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 22 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 27 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -13,6 +13,15 @@ and CI, not a notebook demo.
 
 - `GET /health` — liveness, always cheap, no dependency checked.
 - `GET /ready` — readiness: is an LLM configured, is retrieval available?
+- `POST /chat/stream {"question": "..."}` — SSE streaming twin of
+  `/chat`: `token` events as the model generates (OpenAI `stream=True`,
+  Gemini `streamGenerateContent?alt=sse`; a generate-only provider
+  falls back to word chunks), then one `done` event with the full
+  response plus `ttft_ms` and `stream_chunks`. A grounded refusal
+  never streams tokens — the sentinel sentence is held while it could
+  still become a refusal, so it arrives only as `refused: true` in
+  `done`, with no citations. A mid-stream provider failure arrives
+  as an `error` event (headers are already sent).
 - `POST /chat {"question": "..."}` — answers in Vietnamese and returns:
 
 ```json
@@ -54,7 +63,7 @@ with `citations: []` — a broken vector store never takes the API down.
   A 400 from the provider is not retried.
 - **Observability:** structured JSON logs, `X-Request-ID` on every
   response, `/health` + `/ready`.
-- **Safety:** rate limit 60 req/min per IP on `/chat` (429 with
+- **Safety:** rate limit 60 req/min per IP on `/chat` + `/chat/stream` (429 with
   `Retry-After`), CORS allow-list via env, generic 500 handler that
   never leaks a stack trace, `.env` and `chroma_db/` git-ignored.
 - **Tests + CI:** `pytest` suite with fake LLM provider and fake
@@ -146,7 +155,7 @@ stricter scorer and has not been re-measured against it yet.
 | `CHROMA_PATH` | `./chroma_db` | Chroma persistent directory |
 | `RETRIEVAL_TOP_K` | `3` | Chunks retrieved per question |
 | `MAX_QUESTION_LENGTH` | `2000` | Max question length (chars) |
-| `RATE_LIMIT_PER_MINUTE` | `60` | Per-IP limit on `/chat` |
+| `RATE_LIMIT_PER_MINUTE` | `60` | Per-IP limit on `/chat` + `/chat/stream` |
 | `LLM_TIMEOUT_SECONDS` | `60` | LLM request timeout |
 | `LOG_LEVEL` | `INFO` | Log level |
 | `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowed frontend origins |
@@ -185,7 +194,8 @@ The jobs this project is built to match, checked 25 Nov 2026:
 
 ## Roadmap
 
-1. Next.js chat UI with streaming, on top of this API.
+1. Next.js chat UI on top of this API (SSE streaming endpoint
+   `/chat/stream` landed 16/12; the UI is the remaining piece).
 2. LangGraph agent (Project 2): a 2-node agent — generate, then check
    and shorten the answer.
 3. Reranking, Supabase for chat history. Hybrid search landed

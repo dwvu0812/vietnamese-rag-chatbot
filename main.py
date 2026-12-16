@@ -52,12 +52,13 @@ import urllib.request
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from collections.abc import Iterator
 from typing import Any, Protocol
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from openai import OpenAI
 from pydantic import BaseModel, Field, field_validator
 
@@ -221,6 +222,20 @@ def _is_refusal(answer: str) -> bool:
     return answer.strip().casefold().rstrip(".!") in _UNKNOWN_FORMS
 
 
+def _could_be_refusal(partial: str) -> bool:
+    """True while a streamed prefix could still become the refusal.
+
+    Streaming must not leak the sentinel sentence token by token and
+    then retract it in the done event: tokens are held while the
+    accumulated text is still a prefix of a known refusal form, and
+    flushed the moment it diverges.
+    """
+    norm = partial.strip().casefold().rstrip(".!")
+    if not norm:
+        return True
+    return any(form.startswith(norm) for form in _UNKNOWN_FORMS)
+
+
 class HealthResponse(BaseModel):
     status: str
     provider: str
@@ -282,6 +297,42 @@ class OpenAIProvider:
             status_code=502, detail=f"LLM provider error: {last_error}"
         )
 
+    def generate_stream(
+        self, system_prompt: str, question: str
+    ) -> Iterator[str]:
+        # Retries only before the first token: once text has reached
+        # the client, restarting would duplicate it.
+        last_error: Exception | None = None
+        for attempt in range(settings.llm_max_retries):
+            emitted = False
+            try:
+                stream = self._client.chat.completions.create(
+                    model=settings.openai_model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": question},
+                    ],
+                    stream=True,
+                )
+                for chunk in stream:
+                    delta = chunk.choices[0].delta.content if chunk.choices else None
+                    if delta:
+                        emitted = True
+                        yield delta
+                return
+            except Exception as exc:  # noqa: BLE001 - mapped below
+                last_error = exc
+                status = getattr(exc, "status_code", None)
+                logger.warning(
+                    "openai stream error attempt=%d status=%s", attempt, status
+                )
+                if emitted or not _retryable(status):
+                    break
+                _backoff_sleep(attempt)
+        raise HTTPException(
+            status_code=502, detail=f"LLM provider error: {last_error}"
+        )
+
 
 class GeminiProvider:
     name = f"gemini:{settings.gemini_model}"
@@ -331,6 +382,78 @@ class GeminiProvider:
             parts = candidates[0].get("content", {}).get("parts", [])
             return "".join(p.get("text", "") for p in parts)
         raise HTTPException(status_code=502, detail=f"LLM provider error: {last_error}")
+
+    def generate_stream(
+        self, system_prompt: str, question: str
+    ) -> Iterator[str]:
+        # streamGenerateContent with alt=sse: one "data: {json}" line
+        # per chunk. Retries only before the first token, as above.
+        url = GEMINI_URL.replace(":generateContent", ":streamGenerateContent")
+        url += "?alt=sse"
+        body = json.dumps(
+            {"contents": [{"parts": [{"text": f"{system_prompt}\n\n{question}"}]}]}
+        ).encode("utf-8")
+        last_error: Exception | None = None
+        for attempt in range(settings.llm_max_retries):
+            emitted = False
+            req = urllib.request.Request(url, data=body, method="POST")
+            req.add_header("Content-Type", "application/json")
+            req.add_header("x-goog-api-key", settings.gemini_api_key or "")
+            try:
+                with urllib.request.urlopen(
+                    req, timeout=settings.llm_timeout_seconds
+                ) as resp:
+                    for raw in resp:
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data = json.loads(line[5:].strip())
+                        candidates = data.get("candidates", [])
+                        if not candidates:
+                            continue
+                        parts = (
+                            candidates[0].get("content", {}).get("parts", [])
+                        )
+                        text = "".join(part.get("text", "") for part in parts)
+                        if text:
+                            emitted = True
+                            yield text
+                return
+            except urllib.error.HTTPError as exc:
+                last_error = exc
+                logger.warning(
+                    "gemini stream error attempt=%d status=%s", attempt, exc.code
+                )
+                if emitted or not _retryable(exc.code):
+                    break
+                _backoff_sleep(attempt)
+            except Exception as exc:  # noqa: BLE001 - network error
+                last_error = exc
+                logger.warning("gemini stream network error attempt=%d: %s", attempt, exc)
+                if emitted:
+                    break
+                _backoff_sleep(attempt)
+        raise HTTPException(
+            status_code=502, detail=f"LLM provider error: {last_error}"
+        )
+
+
+def _provider_tokens(
+    provider: LLMProvider, system_prompt: str, question: str
+) -> Iterator[str]:
+    """Token stream from any provider.
+
+    Providers with generate_stream stream for real; a generate()-only
+    provider (test fakes, future adapters) falls back to word chunks
+    of the full answer, so /chat/stream has one contract either way.
+    """
+    stream = getattr(provider, "generate_stream", None)
+    if callable(stream):
+        yield from stream(system_prompt, question)
+        return
+    answer = provider.generate(system_prompt, question)
+    for word in re.findall(r"\S+\s*", answer):
+        yield word
 
 
 def get_llm_provider() -> LLMProvider:
@@ -664,7 +787,7 @@ _rate_hits: dict[str, list[float]] = {}
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if request.url.path != "/chat":
+    if request.url.path not in ("/chat", "/chat/stream"):
         return await call_next(request)
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
@@ -713,24 +836,12 @@ def ready(retriever: ChromaRetriever = Depends(get_retriever)):
     )
 
 
-@app.post("/chat", response_model=ChatResponse)
-def chat(
-    payload: ChatRequest,
-    provider: LLMProvider = Depends(get_llm_provider),
-    retriever: ChromaRetriever = Depends(get_retriever),
-):
-    question = payload.question.strip()
-    if not question:
-        raise HTTPException(status_code=400, detail="question trong rong")
-    if len(question) > settings.max_question_length:
-        raise HTTPException(
-            status_code=400,
-            detail=f"question dai qua {settings.max_question_length} ky tu",
-        )
-
+def _prepare(
+    question: str, retriever: ChromaRetriever
+) -> tuple[list[RetrievedChunk], str]:
+    """Retrieval + grounded prompt, shared by /chat and /chat/stream."""
     chunks = retriever.retrieve(question)
-    retrieved = bool(chunks)
-    if retrieved:
+    if chunks:
         context = "\n\n".join(
             f"[{c.source} chunk {c.chunk_index}]\n{c.text}" for c in chunks
         )
@@ -743,11 +854,27 @@ def chat(
     else:
         logger.info("no retrieval context, answering from LLM only")
         system_prompt = "Tra loi ngan gon, tieng Viet, dung nhu cau hoi."
+    return chunks, system_prompt
 
-    answer = provider.generate(system_prompt, question)
+
+def _validate_question(payload: ChatRequest) -> str:
+    question = payload.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="question trong rong")
+    if len(question) > settings.max_question_length:
+        raise HTTPException(
+            status_code=400,
+            detail=f"question dai qua {settings.max_question_length} ky tu",
+        )
+    return question
+
+
+def _final_response(
+    answer: str, chunks: list[RetrievedChunk], provider: LLMProvider
+) -> ChatResponse:
     # Only a grounded answer can refuse: without retrieval the model
     # answers from its own knowledge and was never told the sentinel.
-    refused = retrieved and _is_refusal(answer)
+    refused = bool(chunks) and _is_refusal(answer)
     return ChatResponse(
         answer=UNKNOWN_ANSWER if refused else answer,
         citations=(
@@ -759,6 +886,83 @@ def chat(
             ]
         ),
         model=provider.name,
-        retrieved=retrieved,
+        retrieved=bool(chunks),
         refused=refused,
+    )
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat(
+    payload: ChatRequest,
+    provider: LLMProvider = Depends(get_llm_provider),
+    retriever: ChromaRetriever = Depends(get_retriever),
+):
+    question = _validate_question(payload)
+    chunks, system_prompt = _prepare(question, retriever)
+    answer = provider.generate(system_prompt, question)
+    return _final_response(answer, chunks, provider)
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@app.post("/chat/stream")
+def chat_stream(
+    payload: ChatRequest,
+    provider: LLMProvider = Depends(get_llm_provider),
+    retriever: ChromaRetriever = Depends(get_retriever),
+):
+    """SSE streaming twin of /chat.
+
+    Events: ``token`` {text} as the model generates, then one ``done``
+    carrying the full ChatResponse plus ``ttft_ms`` (time to first
+    token emitted to the client, null when nothing was emitted) and
+    ``stream_chunks``. A grounded refusal never streams tokens: while
+    the accumulated text could still become the sentinel sentence it
+    is held, so a refusal arrives only as refused=true in ``done``
+    with no citations — the same contract as /chat. A provider
+    failure mid-stream arrives as an ``error`` event, since the 200
+    status and headers are already sent.
+    """
+    question = _validate_question(payload)
+    chunks, system_prompt = _prepare(question, retriever)
+
+    def events() -> Iterator[str]:
+        started = time.monotonic()
+        answer_parts: list[str] = []
+        held = ""
+        holding = bool(chunks)
+        ttft_ms: float | None = None
+        emitted = 0
+        try:
+            for token in _provider_tokens(provider, system_prompt, question):
+                answer_parts.append(token)
+                if holding:
+                    held += token
+                    if _could_be_refusal(held):
+                        continue
+                    holding = False
+                    token, held = held, ""
+                if ttft_ms is None:
+                    ttft_ms = round((time.monotonic() - started) * 1000, 1)
+                emitted += 1
+                yield _sse("token", {"text": token})
+        except HTTPException as exc:
+            yield _sse("error", {"detail": str(exc.detail), "status": exc.status_code})
+            return
+        except Exception:  # noqa: BLE001 - headers already sent
+            logger.exception("stream failed mid-answer")
+            yield _sse("error", {"detail": "internal error", "status": 500})
+            return
+        final = _final_response("".join(answer_parts), chunks, provider)
+        payload_done = final.model_dump()
+        payload_done["ttft_ms"] = ttft_ms
+        payload_done["stream_chunks"] = emitted
+        yield _sse("done", payload_done)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

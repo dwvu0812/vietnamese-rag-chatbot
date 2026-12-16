@@ -160,3 +160,124 @@ def test_ingest_chunking_needs_no_api_key():
     assert len(chunks) > 1
     assert all(len(text) <= 500 for _, _, text in chunks)
     assert chunks[0][0] == "docs/a.md"
+
+
+# --- SSE streaming (/chat/stream) -----------------------------------------
+
+import json as _json
+
+
+def _parse_sse(text):
+    events = []
+    for block in text.strip().split("\n\n"):
+        lines = dict(
+            line.split(": ", 1) for line in block.splitlines() if ": " in line
+        )
+        events.append((lines["event"], _json.loads(lines["data"])))
+    return events
+
+
+class StreamingProvider:
+    name = "fake:streaming"
+
+    def generate(self, system_prompt: str, question: str) -> str:
+        return "RAG la Retrieval-Augmented Generation."
+
+    def generate_stream(self, system_prompt: str, question: str):
+        yield from ["RAG ", "la ", "Retrieval-Augmented ", "Generation."]
+
+
+def test_chat_stream_tokens_then_done_with_citations():
+    chunks = [RetrievedChunk("docs/gioi-thieu.md", 0, "RAG la Retrieval")]
+    app.dependency_overrides[main.get_llm_provider] = lambda: StreamingProvider()
+    app.dependency_overrides[main.get_retriever] = lambda: FakeRetriever(chunks)
+    resp = TestClient(app).post("/chat/stream", json={"question": "RAG là gì?"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    events = _parse_sse(resp.text)
+    tokens = [d["text"] for name, d in events if name == "token"]
+    assert "".join(tokens) == "RAG la Retrieval-Augmented Generation."
+    name, done = events[-1]
+    assert name == "done"
+    assert done["answer"] == "RAG la Retrieval-Augmented Generation."
+    assert done["refused"] is False
+    assert done["citations"][0]["source"] == "docs/gioi-thieu.md"
+    assert done["ttft_ms"] is not None and done["ttft_ms"] >= 0
+    assert done["stream_chunks"] == len(tokens)
+
+
+class StreamingRefusingProvider:
+    name = "fake:streaming-refusing"
+
+    def generate(self, system_prompt: str, question: str) -> str:
+        return "Không biết."
+
+    def generate_stream(self, system_prompt: str, question: str):
+        yield from ["Không ", "biết."]
+
+
+def test_chat_stream_refusal_never_streams_tokens():
+    # The sentinel is held while it could still become a refusal, so
+    # the client never sees refusal text as tokens then a retraction.
+    chunks = [RetrievedChunk("docs/gioi-thieu.md", 0, "RAG la Retrieval")]
+    app.dependency_overrides[main.get_llm_provider] = (
+        lambda: StreamingRefusingProvider()
+    )
+    app.dependency_overrides[main.get_retriever] = lambda: FakeRetriever(chunks)
+    resp = TestClient(app).post(
+        "/chat/stream", json={"question": "Thủ đô của Pháp là gì?"}
+    )
+    events = _parse_sse(resp.text)
+    assert [name for name, _ in events] == ["done"]
+    done = events[0][1]
+    assert done["refused"] is True
+    assert done["citations"] == []
+    assert done["answer"] == main.UNKNOWN_ANSWER
+    assert done["ttft_ms"] is None
+    assert done["stream_chunks"] == 0
+
+
+def test_chat_stream_generate_only_provider_falls_back_to_word_chunks():
+    # FakeProvider has no generate_stream: same SSE contract, word chunks.
+    client = make_client()
+    resp = client.post("/chat/stream", json={"question": "RAG là gì?"})
+    events = _parse_sse(resp.text)
+    tokens = [d["text"] for name, d in events if name == "token"]
+    assert len(tokens) > 1
+    assert "".join(tokens).strip() == "Tra loi gia cho: RAG là gì?"
+    assert events[-1][0] == "done"
+    assert events[-1][1]["retrieved"] is False
+
+
+class ExplodingStreamProvider:
+    name = "fake:exploding"
+
+    def generate(self, system_prompt: str, question: str) -> str:
+        return "never"
+
+    def generate_stream(self, system_prompt: str, question: str):
+        yield "Một phần "
+        raise main.HTTPException(status_code=502, detail="LLM provider error: boom")
+
+
+def test_chat_stream_mid_stream_failure_is_error_event():
+    app.dependency_overrides[main.get_llm_provider] = (
+        lambda: ExplodingStreamProvider()
+    )
+    app.dependency_overrides[main.get_retriever] = lambda: FakeRetriever()
+    resp = TestClient(app).post("/chat/stream", json={"question": "RAG là gì?"})
+    assert resp.status_code == 200  # headers already sent
+    events = _parse_sse(resp.text)
+    assert events[0] == ("token", {"text": "Một phần "})
+    assert events[-1][0] == "error"
+    assert events[-1][1]["status"] == 502
+
+
+def test_chat_stream_shares_rate_limit_with_chat(monkeypatch):
+    monkeypatch.setattr(main.settings, "rate_limit_per_minute", 1)
+    main._rate_hits.clear()
+    client = make_client()
+    assert client.post("/chat", json={"question": "RAG là gì?"}).status_code == 200
+    resp = client.post("/chat/stream", json={"question": "RAG là gì?"})
+    assert resp.status_code == 429
+    main._rate_hits.clear()
