@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 15 pytest tests (tests/test_api.py + tests/test_eval.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 22 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -27,7 +27,13 @@ and CI, not a notebook demo.
 
 The RAG flow: `docs/*.md` → chunk (500 chars, 50 overlap) → embed
 (Gemini `gemini-embedding-001`, or OpenAI `text-embedding-3-small`) →
-Chroma → top-3 chunks retrieved per question → grounded answer with
+Chroma → hybrid retrieval per question: vector search (paraphrase) and
+BM25 over the same chunks (exact terms), fused by reciprocal rank
+fusion — vector distances and BM25 scores are never added raw. Both
+sides accent-fold Vietnamese first, so a diacritic-free query
+("tai lieu") still matches "tài liệu" (đ included — NFKD alone does
+not decompose it). No embedding key? Retrieval degrades to BM25-only
+instead of no context. Top-3 fused chunks → grounded answer with
 real citations. If the documents do not cover the question, the model
 is told to reply with one exact sentence instead of inventing an
 answer, and the API returns `refused: true` with `citations: []` —
@@ -158,6 +164,7 @@ eval.py            # live eval: 4 real questions, retrieval + citations + refusa
 docs/gioi-thieu.md # sample knowledge base (Vietnamese, about RAG)
 tests/test_api.py  # API + chunking tests, no key needed
 tests/test_eval.py # offline eval-scorer tests, no server/key needed
+tests/test_retrieval.py # BM25 + RRF fusion tests, offline
 Dockerfile / docker-compose.yml
 .github/workflows/ci.yml
 BUOI-1.md / BUOI-2.md / BUOI-3.md   # learning notes in Vietnamese
@@ -173,7 +180,7 @@ The jobs this project is built to match, checked 25 Nov 2026:
 | Upwork JD | Asks for | Covered here |
 |---|---|---|
 | AI Developer for Website Chatbot MVP — Python, FastAPI, OpenAI & Supabase, $1,200 fixed, 2–3 weeks | Chatbot, basic RAG from website content/FAQs, FastAPI, Supabase, deploy + docs | RAG + FastAPI + deploy; Supabase next |
-| Senior AI/ML Engineer — RAG, LLMs, AI Agents & Python, $15–30/h, 30+ h/week, 6+ months | Production RAG pipelines, chunking, hybrid retrieval, reranking, LangChain/LangGraph agents | RAG pipeline done; reranking + agents next |
+| Senior AI/ML Engineer — RAG, LLMs, AI Agents & Python, $15–30/h, 30+ h/week, 6+ months | Production RAG pipelines, chunking, hybrid retrieval, reranking, LangChain/LangGraph agents | RAG pipeline + hybrid retrieval (BM25 + vector, RRF) done; reranking + agents next |
 | Full-Stack Next.js Developer for AI RAG Chatbot, $25–47/h, 3–6 months | React/Next.js + TypeScript, FastAPI, RAG (pgvector/Pinecone), LangChain/LangGraph, Supabase, Stripe, Docker, GitHub Actions | API + Docker + CI done; Next.js UI next |
 
 ## Roadmap
@@ -181,6 +188,7 @@ The jobs this project is built to match, checked 25 Nov 2026:
 1. Next.js chat UI with streaming, on top of this API.
 2. LangGraph agent (Project 2): a 2-node agent — generate, then check
    and shorten the answer.
-3. Reranking + hybrid search, Supabase for chat history. Eval is done
+3. Reranking, Supabase for chat history. Hybrid search landed
+   16/12 (BM25 + vector, RRF fusion, diacritic-folded). Eval is done
    (`eval.py`, measured 27 Nov 2026: 3/3 retrieved, 3/3 keyword hits,
    1/1 correct refusal).

@@ -1,0 +1,106 @@
+"""Hybrid retrieval tests: BM25 + RRF fusion, offline, no key needed."""
+
+import main
+from main import (
+    BM25Index,
+    ChromaRetriever,
+    RetrievedChunk,
+    Settings,
+    fold_accents,
+    reciprocal_rank_fusion,
+    tokenize,
+)
+
+CHUNKS = [
+    RetrievedChunk("docs/rag.md", 0, "RAG kết hợp truy xuất tài liệu với mô hình ngôn ngữ."),
+    RetrievedChunk("docs/bm25.md", 0, "BM25 xếp hạng tài liệu theo tần suất từ khóa."),
+    RetrievedChunk("docs/cooking.md", 0, "Phở bò cần nước dùng trong và thịt bò tái."),
+]
+
+
+def test_fold_accents_handles_d_with_stroke():
+    # NFKD alone does not decompose đ — the special case is the point.
+    assert fold_accents("Đáp án tài liệu") == "Dap an tai lieu"
+
+
+def test_tokenize_matches_diacritic_free_query():
+    assert tokenize("tai lieu truy xuat") == tokenize("tài liệu truy xuất")
+    assert "la" not in tokenize("RAG là gì")
+
+
+def test_bm25_ranks_exact_term_first():
+    ranked = BM25Index(CHUNKS).search("BM25 xếp hạng thế nào?", top_k=3)
+    assert ranked[0].source == "docs/bm25.md"
+    assert ranked[0].bm25_score > 0
+    # No topical overlap -> no candidates, not noise.
+    assert BM25Index(CHUNKS).search("thời tiết hôm nay", top_k=3) == []
+
+
+def test_bm25_diacritic_free_query_finds_accented_doc():
+    ranked = BM25Index(CHUNKS).search("pho bo nuoc dung", top_k=3)
+    assert ranked[0].source == "docs/cooking.md"
+
+
+def test_rrf_rewards_agreement_between_retrievers():
+    a, b, c = CHUNKS
+    fused = reciprocal_rank_fusion([[a, b], [b, c]])
+    # b is #2 + #1, a is #1 only: agreement beats a single top rank.
+    assert fused[("docs/bm25.md", 0)] > fused[("docs/rag.md", 0)]
+    assert fused[("docs/rag.md", 0)] > fused[("docs/cooking.md", 0)]
+
+
+class FakeCollection:
+    def __init__(self, chunks):
+        self._chunks = chunks
+
+    def count(self):
+        return len(self._chunks)
+
+    def get(self, include=None):
+        return {
+            "documents": [c.text for c in self._chunks],
+            "metadatas": [
+                {"source": c.source, "chunk_index": c.chunk_index}
+                for c in self._chunks
+            ],
+        }
+
+    def query(self, query_embeddings, n_results, include=None):
+        # Vector side ranks cooking first (paraphrase match), RAG second.
+        picked = [self._chunks[2], self._chunks[0]][:n_results]
+        return {
+            "documents": [[c.text for c in picked]],
+            "metadatas": [
+                [
+                    {"source": c.source, "chunk_index": c.chunk_index}
+                    for c in picked
+                ]
+            ],
+            "distances": [[0.1, 0.2][: len(picked)]],
+        }
+
+
+def make_retriever(monkeypatch, embed):
+    monkeypatch.setattr(main, "embed_text", embed)
+    retriever = ChromaRetriever(Settings(retrieval_top_k=2))
+    retriever._collection = FakeCollection(CHUNKS)
+    return retriever
+
+
+def test_retrieve_fuses_vector_and_bm25(monkeypatch):
+    retriever = make_retriever(monkeypatch, lambda q: [0.0])
+    ranked = retriever.retrieve("truy xuất tài liệu RAG")
+    # RAG chunk is vector #2 and BM25 #1 -> fused first, ahead of the
+    # vector-only cooking chunk.
+    assert ranked[0].source == "docs/rag.md"
+    assert ranked[0].bm25_score > 0
+    assert len(ranked) == 2
+
+
+def test_retrieve_falls_back_to_bm25_without_embedding_key(monkeypatch):
+    def no_key(q):
+        raise RuntimeError("no embedding key configured")
+
+    retriever = make_retriever(monkeypatch, no_key)
+    ranked = retriever.retrieve("BM25 xep hang tai lieu")
+    assert ranked[0].source == "docs/bm25.md"

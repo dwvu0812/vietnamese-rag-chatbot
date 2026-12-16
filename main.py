@@ -40,6 +40,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
+import unicodedata
+from collections import Counter
 import os
 import threading
 import time
@@ -352,12 +356,137 @@ class RetrievedChunk:
     source: str
     chunk_index: int
     text: str
+    # Fused RRF score (hybrid path) or raw BM25 score (BM25-only path).
+    score: float = 0.0
+    # Raw BM25 score for the question; 0.0 when the chunk came from
+    # the vector side only.
+    bm25_score: float = 0.0
+
+
+# ---------------------------------------------------------------------------
+# Lexical retrieval: BM25 over the same chunks, fused with vector search.
+#
+# Why hybrid: vector search is good at paraphrase but weak at exact terms
+# (product names, codes, "BM25" itself); BM25 is the opposite. Vietnamese
+# adds one twist — users often type without diacritics ("tai lieu" for
+# "tài liệu"), so both documents and queries are accent-folded before
+# tokenizing. Folding must special-case đ/Đ: NFKD does not decompose it.
+# ---------------------------------------------------------------------------
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+# Folded Vietnamese + English function words. Content words stay, even
+# short ones like "rag"/"ai" (>= 2 chars kept for that reason).
+_STOPWORDS = {
+    "la", "cua", "va", "co", "khong", "trong", "cho", "voi", "duoc",
+    "cac", "mot", "nay", "do", "khi", "thi", "ma", "de", "tu", "den",
+    "tren", "duoi", "the", "nao", "gi", "sao", "hay", "hoac", "nhung",
+    "cung", "da", "se", "dang", "bi", "ve", "theo", "nhu", "sau",
+    "truoc", "rat", "nhieu", "it", "hon", "nhat", "ban", "toi", "minh",
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "for",
+    "with", "is", "are", "what", "how", "why", "when", "which", "does",
+    "do", "can", "i", "you", "it", "this", "that",
+}
+
+
+def fold_accents(text: str) -> str:
+    """Strip Vietnamese diacritics: "tài liệu" -> "tai lieu", "đáp" -> "dap"."""
+    text = text.replace("đ", "d").replace("Đ", "D")
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+
+
+def tokenize(text: str) -> list[str]:
+    """Accent-folded lowercase tokens, stopwords dropped."""
+    return [
+        t for t in _TOKEN_RE.findall(fold_accents(text).lower())
+        if len(t) >= 2 and t not in _STOPWORDS
+    ]
+
+
+class BM25Index:
+    """BM25 (Okapi) over the ingested chunks, no extra dependency.
+
+    The corpus here is a personal docs folder, so an in-memory index
+    rebuilt when the chunk count changes is plenty; a search engine
+    would be infrastructure in search of a problem.
+    """
+
+    K1 = 1.5
+    B = 0.75
+
+    def __init__(self, chunks: list[RetrievedChunk]) -> None:
+        self.chunks = list(chunks)
+        self._tf = [Counter(tokenize(c.text)) for c in self.chunks]
+        self._len = [sum(tf.values()) for tf in self._tf]
+        self._avg_len = (sum(self._len) / len(self._len)) if self._len else 0.0
+        df: Counter[str] = Counter()
+        for tf in self._tf:
+            df.update(tf.keys())
+        n = len(self.chunks)
+        self._idf = {
+            term: math.log(1 + (n - count + 0.5) / (count + 0.5))
+            for term, count in df.items()
+        }
+
+    def search(self, question: str, top_k: int) -> list[RetrievedChunk]:
+        query = tokenize(question)
+        if not query or not self.chunks or self._avg_len == 0:
+            return []
+        scores: list[float] = []
+        for tf, length in zip(self._tf, self._len):
+            score = 0.0
+            for term in query:
+                freq = tf.get(term, 0)
+                if not freq:
+                    continue
+                denom = freq + self.K1 * (1 - self.B + self.B * length / self._avg_len)
+                score += self._idf.get(term, 0.0) * freq * (self.K1 + 1) / denom
+            scores.append(score)
+        order = sorted(range(len(scores)), key=lambda i: -scores[i])
+        return [
+            RetrievedChunk(
+                source=self.chunks[i].source,
+                chunk_index=self.chunks[i].chunk_index,
+                text=self.chunks[i].text,
+                score=scores[i],
+                bm25_score=scores[i],
+            )
+            for i in order[:top_k]
+            if scores[i] > 0
+        ]
+
+
+def reciprocal_rank_fusion(
+    ranked_lists: list[list[RetrievedChunk]], k: int = 60
+) -> dict[tuple[str, int], float]:
+    """Fuse ranked lists by rank, not score: vector distances and BM25
+    scores live in different units and must never be added raw.
+    k=60 is the standard RRF constant (Cormack et al., 2009)."""
+    fused: dict[tuple[str, int], float] = {}
+    for ranked in ranked_lists:
+        for rank, chunk in enumerate(ranked, start=1):
+            key = (chunk.source, chunk.chunk_index)
+            fused[key] = fused.get(key, 0.0) + 1.0 / (k + rank)
+    return fused
+
+
+# Candidates each side contributes to the fusion; the fused result is
+# settings.retrieval_top_k.
+_FUSION_CANDIDATE_K = 10
 
 
 class ChromaRetriever:
+    """Hybrid retrieval: Chroma vector search + BM25, fused with RRF.
+
+    Degrading, never fatal, in both directions: no embedding key (or a
+    provider error) falls back to BM25-only instead of no context at
+    all; an empty/broken vector store returns [] as before.
+    """
+
     def __init__(self, settings_: Settings) -> None:
         self._settings = settings_
         self._collection = None
+        self._bm25: BM25Index | None = None
+        self._bm25_count = -1
 
     def _get_collection(self):
         if self._collection is not None:
@@ -376,20 +505,31 @@ class ChromaRetriever:
         except Exception:  # noqa: BLE001 - retrieval is best-effort
             return False
 
-    def retrieve(self, question: str) -> list[RetrievedChunk]:
-        try:
-            collection = self._get_collection()
-            if collection.count() == 0:
-                return []
-            query_embedding = embed_text(question)
-            results = collection.query(
-                query_embeddings=[query_embedding],
-                n_results=self._settings.retrieval_top_k,
-                include=["documents", "metadatas", "distances"],
-            )
-        except Exception:  # noqa: BLE001 - never fail /chat for retrieval
-            logger.exception("retrieval failed, continuing without context")
-            return []
+    def _get_bm25(self, collection, count: int) -> BM25Index:
+        # Rebuild when ingest (a separate process) changed the corpus.
+        if self._bm25 is None or count != self._bm25_count:
+            data = collection.get(include=["documents", "metadatas"])
+            chunks = []
+            for doc, meta in zip(data.get("documents") or [], data.get("metadatas") or []):
+                meta = meta or {}
+                chunks.append(
+                    RetrievedChunk(
+                        source=str(meta.get("source", "docs")),
+                        chunk_index=int(meta.get("chunk_index", 0)),
+                        text=doc,
+                    )
+                )
+            self._bm25 = BM25Index(chunks)
+            self._bm25_count = count
+        return self._bm25
+
+    def _vector_candidates(self, collection, question: str) -> list[RetrievedChunk]:
+        query_embedding = embed_text(question)
+        results = collection.query(
+            query_embeddings=[query_embedding],
+            n_results=min(_FUSION_CANDIDATE_K, collection.count()),
+            include=["documents", "metadatas", "distances"],
+        )
         chunks: list[RetrievedChunk] = []
         documents = (results.get("documents") or [[]])[0]
         metadatas = (results.get("metadatas") or [[]])[0]
@@ -403,6 +543,44 @@ class ChromaRetriever:
                 )
             )
         return chunks
+
+    def retrieve(self, question: str) -> list[RetrievedChunk]:
+        try:
+            collection = self._get_collection()
+            count = collection.count()
+            if count == 0:
+                return []
+            bm25_ranked = self._get_bm25(collection, count).search(
+                question, _FUSION_CANDIDATE_K
+            )
+        except Exception:  # noqa: BLE001 - never fail /chat for retrieval
+            logger.exception("retrieval failed, continuing without context")
+            return []
+        try:
+            vector_ranked = self._vector_candidates(collection, question)
+        except Exception:  # noqa: BLE001 - BM25-only beats no context
+            logger.warning(
+                "vector retrieval unavailable, BM25-only", exc_info=True
+            )
+            return bm25_ranked[: self._settings.retrieval_top_k]
+        if not bm25_ranked:
+            return vector_ranked[: self._settings.retrieval_top_k]
+        fused = reciprocal_rank_fusion([vector_ranked, bm25_ranked])
+        by_key: dict[tuple[str, int], RetrievedChunk] = {}
+        for chunk in vector_ranked + bm25_ranked:
+            by_key.setdefault((chunk.source, chunk.chunk_index), chunk)
+        bm25_scores = {(c.source, c.chunk_index): c.bm25_score for c in bm25_ranked}
+        ranked = sorted(fused.items(), key=lambda item: -item[1])
+        return [
+            RetrievedChunk(
+                source=by_key[key].source,
+                chunk_index=by_key[key].chunk_index,
+                text=by_key[key].text,
+                score=score,
+                bm25_score=bm25_scores.get(key, 0.0),
+            )
+            for key, score in ranked[: self._settings.retrieval_top_k]
+        ]
 
 
 def embed_text(text: str) -> list[float]:
