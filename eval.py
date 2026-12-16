@@ -16,8 +16,12 @@ Chay
     python eval.py --out eval-results.json   # luu ket qua dang JSON
 
 Khong can key: script chi goi API qua HTTP, key nam trong .env cua server.
-Thoat code 0 neu tat ca cau trong tai lieu deu retrieve duoc + chua tu
-khoa, va cau ngoai tai lieu duoc tu choi dung; nguoc lai thoat code 1.
+Thoat code 0 neu tat ca cau deu dat: cau trong tai lieu retrieve duoc, co
+citation, chua du tu khoa (mac dinh phai co TAT CA; "keyword_mode": "any"
+cho cac cach dien dat thay the nhau) va khong bi tu choi; cau ngoai tai
+lieu phai bi tu choi (refused=true) va khong kem citation nao. Nguoc lai
+thoat code 1. Logic cham diem (score_case) tach rieng khoi HTTP va co test
+offline trong tests/test_eval.py, khong can server/key.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ QUESTIONS: list[dict] = [
         # Dap an dung co the la "3 bước chính" (so) hoac "ba bước" (chu),
         # ca hai deu tinh la dung; khong doi hoi phai ke ten tung buoc.
         "keywords": ["3 bước", "ba bước"],
+        "keyword_mode": "any",  # hai cach noi thay the nhau, mot la du
         "expect_retrieved": True,
     },
     {
@@ -70,6 +75,8 @@ class Result:
     refused: bool | None
     latency_s: float
     answer: str
+    passed: bool = False
+    failures: list[str] | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -81,7 +88,59 @@ class Result:
             "refused": self.refused,
             "latency_s": round(self.latency_s, 2),
             "answer": self.answer,
+            "passed": self.passed,
+            "failures": self.failures or [],
         }
+
+
+def score_case(spec: dict, body: dict, latency_s: float = 0.0) -> Result:
+    """Cham mot cau tra loi /chat theo spec, khong can HTTP.
+
+    Cau trong tai lieu dat khi: retrieved, co it nhat 1 citation, du tu
+    khoa, va khong bi tu choi. Cau ngoai tai lieu (dont_know) dat khi:
+    refused=true va citations rong - tu choi ma van trich dan chunk
+    khong lien quan thi van la rot.
+    """
+    answer = body.get("answer", "")
+    citations = body.get("citations", [])
+    keywords = spec.get("keywords", [])
+    if keywords:
+        hits = [k.lower() in answer.lower() for k in keywords]
+        keyword_hit = any(hits) if spec.get("keyword_mode") == "any" else all(hits)
+    else:
+        keyword_hit = None
+    # Prefer the structured flag; fall back to parsing the answer text
+    # only for servers older than the refused field.
+    refused = (
+        bool(body["refused"]) if "refused" in body else "không biết" in answer.lower()
+    )
+    failures: list[str] = []
+    if spec.get("dont_know"):
+        if not refused:
+            failures.append("out-of-doc question was answered, not refused")
+        if citations:
+            failures.append("refusal still carried citations")
+    else:
+        if spec.get("expect_retrieved") and not body.get("retrieved"):
+            failures.append("nothing retrieved for an in-doc question")
+        if not citations:
+            failures.append("in-doc answer carried no citations")
+        if keyword_hit is False:
+            failures.append("answer missing expected keyword(s)")
+        if refused:
+            failures.append("in-doc question was refused")
+    return Result(
+        question=spec["question"],
+        retrieved=bool(body.get("retrieved")),
+        n_citations=len(citations),
+        sources=[c.get("source", "?") for c in citations],
+        keyword_hit=keyword_hit,
+        refused=refused if spec.get("dont_know") else None,
+        latency_s=latency_s,
+        answer=answer,
+        passed=not failures,
+        failures=failures,
+    )
 
 
 def ask(client: httpx.Client, base_url: str, question: str) -> dict:
@@ -98,37 +157,8 @@ def run(base_url: str) -> list[Result]:
         for q in QUESTIONS:
             start = time.perf_counter()
             body = ask(client, base_url, q["question"])
-            latency = time.perf_counter() - start
-            answer = body.get("answer", "")
-            citations = body.get("citations", [])
-            keywords = q.get("keywords", [])
-            results.append(
-                Result(
-                    question=q["question"],
-                    retrieved=bool(body.get("retrieved")),
-                    n_citations=len(citations),
-                    sources=[c.get("source", "?") for c in citations],
-                    keyword_hit=(
-                        any(k.lower() in answer.lower() for k in keywords)
-                        if keywords
-                        else None
-                    ),
-                    # Prefer the structured flag; fall back to parsing
-                    # the answer text only for servers older than the
-                    # refused field.
-                    refused=(
-                        bool(body["refused"])
-                        if "refused" in body
-                        else "không biết" in answer.lower()
-                    )
-                    if q.get("dont_know")
-                    else None,
-                    latency_s=latency,
-                    answer=answer,
-                )
-            )
+            results.append(score_case(q, body, time.perf_counter() - start))
     return results
-
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Do RAG that: retrieval + citations.")
@@ -144,7 +174,7 @@ def main() -> int:
         return 2
 
     print(f"{'Cau hoi':<38} {'retrieved':<10} {'citations':<10} {'tu khoa':<8} {'tu choi':<8} {'giay':<6}")
-    ok = True
+    ok = all(r.passed for r in results)
     for r, q in zip(results, QUESTIONS):
         keyword = "-" if r.keyword_hit is None else ("co" if r.keyword_hit else "KHONG")
         refused = "-" if r.refused is None else ("co" if r.refused else "KHONG")
@@ -152,12 +182,8 @@ def main() -> int:
             f"{r.question[:36]:<38} {str(r.retrieved):<10} {r.n_citations:<10} "
             f"{keyword:<8} {refused:<8} {r.latency_s:<6.1f}"
         )
-        if q.get("expect_retrieved") and not r.retrieved:
-            ok = False
-        if r.keyword_hit is False:
-            ok = False
-        if r.refused is False:
-            ok = False
+        for failure in r.failures or []:
+            print(f"  ROT: {failure}")
 
     in_doc = [r for r, q in zip(results, QUESTIONS) if q.get("expect_retrieved")]
     refused_ok = [r for r in results if r.refused is True]

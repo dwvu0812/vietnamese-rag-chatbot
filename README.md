@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 10 pytest tests in tests/test_api.py, run by GitHub Actions CI on every push and pull request to main.
+Tests: 15 pytest tests (tests/test_api.py + tests/test_eval.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -121,6 +121,13 @@ the model said it does not know instead of answering from the
 irrelevant chunks. `eval.py --out eval-results.json` saves the full
 answers as JSON; the results file is git-ignored.
 
+The scorer itself is unit-tested offline (`tests/test_eval.py`, no
+server or key): an in-doc answer must be retrieved, carry citations,
+contain all required keywords (`keyword_mode: "any"` only where two
+phrasings are interchangeable) and not be refused; an out-of-doc
+refusal must carry no citations. The live table above predates that
+stricter scorer and has not been re-measured against it yet.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -150,6 +157,7 @@ ingest.py          # chunk + embed docs/ into Chroma
 eval.py            # live eval: 4 real questions, retrieval + citations + refusal
 docs/gioi-thieu.md # sample knowledge base (Vietnamese, about RAG)
 tests/test_api.py  # API + chunking tests, no key needed
+tests/test_eval.py # offline eval-scorer tests, no server/key needed
 Dockerfile / docker-compose.yml
 .github/workflows/ci.yml
 BUOI-1.md / BUOI-2.md / BUOI-3.md   # learning notes in Vietnamese
