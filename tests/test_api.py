@@ -281,3 +281,91 @@ def test_chat_stream_shares_rate_limit_with_chat(monkeypatch):
     resp = client.post("/chat/stream", json={"question": "RAG là gì?"})
     assert resp.status_code == 429
     main._rate_hits.clear()
+
+
+# --- Multi-turn history ----------------------------------------------------
+
+class CapturingProvider:
+    name = "fake:capturing"
+
+    def __init__(self):
+        self.system_prompt = ""
+
+    def generate(self, system_prompt: str, question: str) -> str:
+        self.system_prompt = system_prompt
+        return "Cau tra loi tiep theo."
+
+
+class CapturingRetriever(FakeRetriever):
+    def __init__(self, chunks=None):
+        super().__init__(chunks)
+        self.query = ""
+
+    def retrieve(self, question: str):
+        self.query = question
+        return self._chunks
+
+
+HISTORY = [
+    {"role": "user", "content": "RAG là gì?"},
+    {"role": "assistant", "content": "RAG là Retrieval-Augmented Generation."},
+]
+
+
+def test_chat_history_reaches_prompt_and_is_reported():
+    provider = CapturingProvider()
+    chunks = [RetrievedChunk("docs/gioi-thieu.md", 0, "RAG la Retrieval")]
+    app.dependency_overrides[main.get_llm_provider] = lambda: provider
+    app.dependency_overrides[main.get_retriever] = lambda: FakeRetriever(chunks)
+    resp = TestClient(app).post(
+        "/chat", json={"question": "Nó có mấy bước?", "history": HISTORY}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["history_turns"] == 2
+    assert "user: RAG là gì?" in provider.system_prompt
+    # History is context, never a source: grounding rule stays first.
+    assert "khong phai tai lieu" in provider.system_prompt
+
+
+def test_chat_followup_retrieval_uses_prior_user_turns_only():
+    retriever = CapturingRetriever()
+    app.dependency_overrides[main.get_llm_provider] = lambda: FakeProvider()
+    app.dependency_overrides[main.get_retriever] = lambda: retriever
+    resp = TestClient(app).post(
+        "/chat", json={"question": "Nó có mấy bước?", "history": HISTORY}
+    )
+    assert resp.status_code == 200
+    # Topic comes from the prior user turn; assistant text must not
+    # steer retrieval (a wrong earlier answer would self-confirm).
+    assert "RAG là gì?" in retriever.query
+    assert "Retrieval-Augmented" not in retriever.query
+    assert retriever.query.endswith("Nó có mấy bước?")
+
+
+def test_chat_history_is_bounded_and_validated():
+    client = make_client()
+    too_many = [{"role": "user", "content": "x"}] * 11
+    assert client.post(
+        "/chat", json={"question": "hi", "history": too_many}
+    ).status_code == 422
+    assert client.post(
+        "/chat",
+        json={"question": "hi", "history": [{"role": "system", "content": "x"}]},
+    ).status_code == 422
+    assert client.post(
+        "/chat",
+        json={"question": "hi", "history": [{"role": "user", "content": "  "}]},
+    ).status_code == 422
+    # No history at all still works and reports zero.
+    resp = client.post("/chat", json={"question": "RAG là gì?"})
+    assert resp.json()["history_turns"] == 0
+
+
+def test_chat_stream_reports_history_turns():
+    client = make_client()
+    resp = client.post(
+        "/chat/stream", json={"question": "Nó có mấy bước?", "history": HISTORY}
+    )
+    events = _parse_sse(resp.text)
+    assert events[-1][0] == "done"
+    assert events[-1][1]["history_turns"] == 2

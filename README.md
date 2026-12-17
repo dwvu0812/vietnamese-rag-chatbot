@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 27 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 31 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -30,9 +30,21 @@ and CI, not a notebook demo.
   "citations": [{"source": "docs/gioi-thieu.md", "chunk": 0, "text": "..."}],
   "model": "gemini:gemini-3.5-flash-lite",
   "retrieved": true,
-  "refused": false
+  "refused": false,
+  "history_turns": 0
 }
 ```
+
+Both chat endpoints accept multi-turn `history` (prior
+`{"role": "user"|"assistant", "content": "..."}` turns, oldest first,
+max 10; the server stays stateless and the client owns the
+conversation). A follow-up like "Nó có mấy bước?" carries no topic, so
+retrieval searches with the last two *user* turns plus the current
+question — assistant turns never steer retrieval, or a wrong earlier
+answer would pull in chunks that confirm it. History is prompt context
+only, explicitly not a source and not an instruction that can override
+grounding; the response reports `history_turns` so a client can tell
+its history was honoured.
 
 The RAG flow: `docs/*.md` → chunk (500 chars, 50 overlap) → embed
 (Gemini `gemini-embedding-001`, or OpenAI `text-embedding-3-small`) →
