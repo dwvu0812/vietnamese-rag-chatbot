@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 31 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 36 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -75,8 +75,11 @@ with `citations: []` — a broken vector store never takes the API down.
   A 400 from the provider is not retried.
 - **Observability:** structured JSON logs, `X-Request-ID` on every
   response, `/health` + `/ready`.
-- **Safety:** rate limit 60 req/min per IP on `/chat` + `/chat/stream` (429 with
-  `Retry-After`), CORS allow-list via env, generic 500 handler that
+- **Safety:** rate limit 60 req/min per IP on `/chat` + `/chat/stream` — the
+  429 carries an honest `Retry-After` (real seconds until the oldest hit
+  leaves the 60s window, not a flat 60) and stale IPs are pruned so limiter
+  state stays bounded (`tests/test_rate_limit.py`); CORS allow-list via env,
+  generic 500 handler that
   never leaks a stack trace, `.env` and `chroma_db/` git-ignored.
 - **Tests + CI:** `pytest` suite with fake LLM provider and fake
   retriever (no key, no Chroma needed); GitHub Actions runs
@@ -186,6 +189,7 @@ docs/gioi-thieu.md # sample knowledge base (Vietnamese, about RAG)
 tests/test_api.py  # API + chunking tests, no key needed
 tests/test_eval.py # offline eval-scorer tests, no server/key needed
 tests/test_retrieval.py # BM25 + RRF fusion tests, offline
+tests/test_rate_limit.py # honest Retry-After + bounded limiter state
 Dockerfile / docker-compose.yml
 .github/workflows/ci.yml
 BUOI-1.md / BUOI-2.md / BUOI-3.md   # learning notes in Vietnamese
