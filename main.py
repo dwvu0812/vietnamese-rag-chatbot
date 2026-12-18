@@ -226,6 +226,15 @@ class ChatResponse(BaseModel):
     # How many prior turns were actually used for this answer, so a
     # client can tell its history was honoured, not silently dropped.
     history_turns: int = 0
+    # Server-side timing breakdown (monotonic clock, milliseconds).
+    # latency_ms is retrieval + generation only — it excludes request
+    # validation and response serialisation, so it will read slightly
+    # under a client's wall-clock time. The split is the point: when an
+    # answer is slow, the client (and eval.py) can tell whether
+    # retrieval or the model ate the time instead of guessing.
+    retrieval_ms: float | None = None
+    generation_ms: float | None = None
+    latency_ms: float | None = None
 
 
 # The exact sentence the grounded prompt tells the model to reply with
@@ -915,10 +924,16 @@ def _prepare(
     question: str,
     retriever: ChromaRetriever,
     history: list[HistoryTurn] | None = None,
-) -> tuple[list[RetrievedChunk], str]:
-    """Retrieval + grounded prompt, shared by /chat and /chat/stream."""
+) -> tuple[list[RetrievedChunk], str, float]:
+    """Retrieval + grounded prompt, shared by /chat and /chat/stream.
+
+    Also returns how long retrieval itself took (ms), timed around the
+    retriever call only — prompt assembly is not retrieval.
+    """
     history = history or []
+    started = time.monotonic()
     chunks = retriever.retrieve(_retrieval_query(question, history))
+    retrieval_ms = round((time.monotonic() - started) * 1000, 1)
     if chunks:
         context = "\n\n".join(
             f"[{c.source} chunk {c.chunk_index}]\n{c.text}" for c in chunks
@@ -936,7 +951,7 @@ def _prepare(
             "Tra loi ngan gon, tieng Viet, dung nhu cau hoi."
             f"{_history_block(history)}"
         )
-    return chunks, system_prompt
+    return chunks, system_prompt, retrieval_ms
 
 
 def _validate_question(payload: ChatRequest) -> str:
@@ -956,6 +971,8 @@ def _final_response(
     chunks: list[RetrievedChunk],
     provider: LLMProvider,
     history_turns: int = 0,
+    retrieval_ms: float | None = None,
+    generation_ms: float | None = None,
 ) -> ChatResponse:
     # Only a grounded answer can refuse: without retrieval the model
     # answers from its own knowledge and was never told the sentinel.
@@ -974,6 +991,13 @@ def _final_response(
         retrieved=bool(chunks),
         refused=refused,
         history_turns=history_turns,
+        retrieval_ms=retrieval_ms,
+        generation_ms=generation_ms,
+        latency_ms=(
+            round(retrieval_ms + generation_ms, 1)
+            if retrieval_ms is not None and generation_ms is not None
+            else None
+        ),
     )
 
 
@@ -984,9 +1008,20 @@ def chat(
     retriever: ChromaRetriever = Depends(get_retriever),
 ):
     question = _validate_question(payload)
-    chunks, system_prompt = _prepare(question, retriever, payload.history)
+    chunks, system_prompt, retrieval_ms = _prepare(
+        question, retriever, payload.history
+    )
+    started = time.monotonic()
     answer = provider.generate(system_prompt, question)
-    return _final_response(answer, chunks, provider, len(payload.history))
+    generation_ms = round((time.monotonic() - started) * 1000, 1)
+    return _final_response(
+        answer,
+        chunks,
+        provider,
+        len(payload.history),
+        retrieval_ms=retrieval_ms,
+        generation_ms=generation_ms,
+    )
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -1012,7 +1047,9 @@ def chat_stream(
     status and headers are already sent.
     """
     question = _validate_question(payload)
-    chunks, system_prompt = _prepare(question, retriever, payload.history)
+    chunks, system_prompt, retrieval_ms = _prepare(
+        question, retriever, payload.history
+    )
 
     def events() -> Iterator[str]:
         started = time.monotonic()
@@ -1042,7 +1079,14 @@ def chat_stream(
             yield _sse("error", {"detail": "internal error", "status": 500})
             return
         final = _final_response(
-            "".join(answer_parts), chunks, provider, len(payload.history)
+            "".join(answer_parts),
+            chunks,
+            provider,
+            len(payload.history),
+            retrieval_ms=retrieval_ms,
+            # Whole generation span, first token request to last token —
+            # ttft_ms below splits out how much of it was waiting.
+            generation_ms=round((time.monotonic() - started) * 1000, 1),
         )
         payload_done = final.model_dump()
         payload_done["ttft_ms"] = ttft_ms

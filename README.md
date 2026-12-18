@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 36 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 39 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -31,7 +31,10 @@ and CI, not a notebook demo.
   "model": "gemini:gemini-3.5-flash-lite",
   "retrieved": true,
   "refused": false,
-  "history_turns": 0
+  "history_turns": 0,
+  "retrieval_ms": 12.3,
+  "generation_ms": 1410.5,
+  "latency_ms": 1422.8
 }
 ```
 
@@ -74,7 +77,13 @@ with `citations: []` — a broken vector store never takes the API down.
   retried with exponential backoff, up to 3 attempts, 60s timeout.
   A 400 from the provider is not retried.
 - **Observability:** structured JSON logs, `X-Request-ID` on every
-  response, `/health` + `/ready`.
+  response, `/health` + `/ready`, and a server-side latency breakdown
+  on every answer — `retrieval_ms`, `generation_ms`, and their sum
+  `latency_ms` (monotonic clock; excludes validation/serialisation),
+  on both `/chat` and the `/chat/stream` `done` event, refusals
+  included. A slow answer says whether retrieval or the model ate
+  the time; `tests/test_latency.py` pins each side against fakes that
+  sleep known amounts.
 - **Safety:** rate limit 60 req/min per IP on `/chat` + `/chat/stream` — the
   429 carries an honest `Retry-After` (real seconds until the oldest hit
   leaves the 60s window, not a flat 60) and stale IPs are pruned so limiter
@@ -190,6 +199,7 @@ tests/test_api.py  # API + chunking tests, no key needed
 tests/test_eval.py # offline eval-scorer tests, no server/key needed
 tests/test_retrieval.py # BM25 + RRF fusion tests, offline
 tests/test_rate_limit.py # honest Retry-After + bounded limiter state
+tests/test_latency.py   # retrieval/generation latency split, offline
 Dockerfile / docker-compose.yml
 .github/workflows/ci.yml
 BUOI-1.md / BUOI-2.md / BUOI-3.md   # learning notes in Vietnamese
