@@ -215,7 +215,12 @@ MAX_HISTORY_TURNS = 10
 
 class HistoryTurn(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=4000)
+    # Same split as the question: only the abuse ceiling here, the
+    # operator cap (MAX_QUESTION_LENGTH) is checked per turn in
+    # _validate_question. A hardcoded 4000 cut both ways — a question
+    # asked under a raised cap 422'd when sent back as history, and a
+    # lowered cap was bypassable via 10 x 4000 history chars.
+    content: str = Field(min_length=1, max_length=QUESTION_HARD_CEILING)
 
     @field_validator("content")
     @classmethod
@@ -995,6 +1000,15 @@ def _validate_question(payload: ChatRequest) -> str:
             status_code=400,
             detail=f"question dai qua {settings.max_question_length} ky tu",
         )
+    for turn in payload.history:
+        if len(turn.content) > settings.max_question_length:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "history dai qua "
+                    f"{settings.max_question_length} ky tu"
+                ),
+            )
     return question
 
 

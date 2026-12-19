@@ -4,6 +4,11 @@ Regression: ChatRequest hardcoded max_length=2000, so raising
 MAX_QUESTION_LENGTH above the default silently did nothing (the
 request 422'd before _validate_question ran). The model now enforces
 only an abuse ceiling; the operator cap lives in _validate_question.
+
+HistoryTurn hardcoded max_length=4000 the same way: a question asked
+under a cap raised past 4000 422'd when sent back as history, and a
+lowered cap was bypassable via 10 x 4000 history chars into the
+prompt. History turns now follow the same operator cap.
 """
 
 import pytest
@@ -92,3 +97,60 @@ def test_invalid_settings_fail_at_startup(kwargs):
 def test_hard_ceiling_still_bounds_payload():
     with pytest.raises(ValueError):
         main.ChatRequest(question="x" * (QUESTION_HARD_CEILING + 1))
+
+
+def _history(chars: int) -> list[dict]:
+    return [{"role": "user", "content": _long_question(chars)}]
+
+
+def test_raised_cap_allows_history_turn_over_4000(monkeypatch):
+    monkeypatch.setattr(main.settings, "max_question_length", 5000)
+    resp = TestClient(app).post(
+        "/chat", json={"question": "Tiep di?", "history": _history(4500)}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["history_turns"] == 1
+
+
+def test_default_cap_rejects_history_turn_over_2000(monkeypatch):
+    monkeypatch.setattr(main.settings, "max_question_length", 2000)
+    resp = TestClient(app).post(
+        "/chat", json={"question": "Tiep di?", "history": _history(2100)}
+    )
+    # 400 from the settings check naming the cap, not silent acceptance
+    # (the old hardcoded 4000 let this into the prompt).
+    assert resp.status_code == 400
+    assert "2000" in resp.json()["detail"]
+
+
+def test_lowered_cap_rejects_history_turn(monkeypatch):
+    monkeypatch.setattr(main.settings, "max_question_length", 10)
+    resp = TestClient(app).post(
+        "/chat",
+        json={
+            "question": "RAG?",
+            "history": [{"role": "assistant", "content": "x" * 20}],
+        },
+    )
+    assert resp.status_code == 400
+    assert "10" in resp.json()["detail"]
+
+
+def test_stream_rejects_history_turn_over_cap(monkeypatch):
+    monkeypatch.setattr(main.settings, "max_question_length", 2000)
+    resp = TestClient(app).post(
+        "/chat/stream",
+        json={"question": "Tiep di?", "history": _history(2100)},
+    )
+    assert resp.status_code == 400
+    assert "2000" in resp.json()["detail"]
+
+
+def test_history_hard_ceiling_still_bounds_payload():
+    with pytest.raises(ValueError):
+        main.ChatRequest(
+            question="hi",
+            history=[
+                {"role": "user", "content": "x" * (QUESTION_HARD_CEILING + 1)}
+            ],
+        )

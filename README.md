@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 50 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 55 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -90,7 +90,8 @@ with `citations: []` — a broken vector store never takes the API down.
   state stays bounded (`tests/test_rate_limit.py`); `MAX_QUESTION_LENGTH`
   is a real operator cap (raisable to a 100,000-char abuse ceiling —
   the request model used to hardcode 2,000 and silently ignore a raised
-  cap) and invalid settings (0/negative cap, rate limit, timeout,
+  cap; history turns follow the same cap, after a hardcoded 4,000 let a
+  lowered cap be bypassed via 10 x 4,000 history chars) and invalid settings (0/negative cap, rate limit, timeout,
   top-k) fail at startup instead of booting broken
   (`tests/test_settings.py`); CORS allow-list via env,
   generic 500 handler that
@@ -183,7 +184,7 @@ stricter scorer and has not been re-measured against it yet.
 | `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Gemini embedding model |
 | `CHROMA_PATH` | `./chroma_db` | Chroma persistent directory |
 | `RETRIEVAL_TOP_K` | `3` | Chunks retrieved per question |
-| `MAX_QUESTION_LENGTH` | `2000` | Max question length (chars) |
+| `MAX_QUESTION_LENGTH` | `2000` | Max question / history-turn length (chars) |
 | `RATE_LIMIT_PER_MINUTE` | `60` | Per-IP limit on `/chat` + `/chat/stream` |
 | `LLM_TIMEOUT_SECONDS` | `60` | LLM request timeout |
 | `LOG_LEVEL` | `INFO` | Log level |
