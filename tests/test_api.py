@@ -369,3 +369,37 @@ def test_chat_stream_reports_history_turns():
     events = _parse_sse(resp.text)
     assert events[-1][0] == "done"
     assert events[-1][1]["history_turns"] == 2
+
+
+def test_chat_unknown_field_rejected_not_silently_dropped():
+    # A misspelled "histroy" used to be ignored (pydantic extra="ignore"
+    # default): 200, answer built without the conversation, only
+    # history_turns=0 hinted at it. Now it 422s naming the field.
+    client = make_client()
+    resp = client.post(
+        "/chat", json={"question": "Nó có mấy bước?", "histroy": HISTORY}
+    )
+    assert resp.status_code == 422
+    assert "histroy" in resp.text
+
+
+def test_chat_stream_unknown_field_rejected():
+    client = make_client()
+    resp = client.post(
+        "/chat/stream", json={"question": "RAG là gì?", "temperature": 0.2}
+    )
+    assert resp.status_code == 422
+    assert "temperature" in resp.text
+
+
+def test_chat_history_turn_unknown_field_rejected():
+    # Same strictness inside a turn: an extra key (e.g. a client-side
+    # "timestamp" the server never promised to keep) fails loudly
+    # instead of being accepted and discarded.
+    client = make_client()
+    turn = {"role": "user", "content": "RAG là gì?", "timestamp": 123}
+    resp = client.post(
+        "/chat", json={"question": "Nó có mấy bước?", "history": [turn]}
+    )
+    assert resp.status_code == 422
+    assert "timestamp" in resp.text

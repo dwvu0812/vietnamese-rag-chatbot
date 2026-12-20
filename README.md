@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 55 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 58 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -68,7 +68,11 @@ with `citations: []` — a broken vector store never takes the API down.
 ## Production features
 
 - **Validation:** Pydantic request/response models, question length
-  limits, whitespace-only questions rejected.
+  limits, whitespace-only questions rejected, and strict request
+  bodies (`extra="forbid"` on `ChatRequest`/`HistoryTurn`): an unknown
+  field — a misspelled `histroy` that would silently drop the whole
+  conversation — 422s naming the field instead of returning a 200
+  built without the history the client meant to send.
 - **Provider abstraction:** one `LLMProvider` interface, OpenAI
   (`gpt-4o-mini`) and Gemini (`gemini-3.5-flash-lite`, REST via `urllib`,
   no extra SDK) behind it. Only one key is needed; OpenAI wins if both

@@ -60,7 +60,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from openai import OpenAI
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 load_dotenv()
 
@@ -214,6 +214,14 @@ MAX_HISTORY_TURNS = 10
 
 
 class HistoryTurn(BaseModel):
+    # Strict bodies (here and ChatRequest): pydantic's default
+    # extra="ignore" silently dropped unknown fields, so a client
+    # sending "histroy" instead of "history" got a 200 answer built
+    # without the conversation it meant to send — history_turns=0
+    # was the only tell, and only if the client checked it. Unknown
+    # fields now 422 naming the field, on both chat endpoints.
+    model_config = ConfigDict(extra="forbid")
+
     role: Literal["user", "assistant"]
     # Same split as the question: only the abuse ceiling here, the
     # operator cap (MAX_QUESTION_LENGTH) is checked per turn in
@@ -231,6 +239,8 @@ class HistoryTurn(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     question: str = Field(min_length=1, max_length=QUESTION_HARD_CEILING)
     # Prior turns, oldest first, capped so a client cannot grow the
     # prompt (and the bill) without bound. Stateless server: the
