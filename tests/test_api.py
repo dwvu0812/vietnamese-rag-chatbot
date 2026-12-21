@@ -5,6 +5,8 @@ No API key and no Chroma database are needed: the LLM provider and
 the retriever are replaced with fakes via FastAPI dependency overrides.
 """
 
+import uuid
+
 from fastapi.testclient import TestClient
 
 import main
@@ -403,3 +405,33 @@ def test_chat_history_turn_unknown_field_rejected():
     )
     assert resp.status_code == 422
     assert "timestamp" in resp.text
+
+
+def test_request_id_valid_client_id_echoed():
+    client = make_client()
+    for raw, expected in [
+        ("req-123", "req-123"),
+        ("a" * 128, "a" * 128),  # boundary: exactly at the cap
+        ("  padded-id  ", "padded-id"),
+        ("svc.chat:eu-1_2", "svc.chat:eu-1_2"),
+    ]:
+        resp = client.get("/health", headers={"X-Request-ID": raw})
+        assert resp.headers["X-Request-ID"] == expected
+
+
+def test_request_id_overlong_replaced_with_uuid():
+    client = make_client()
+    for raw in ["a" * 129, "a" * 5000]:
+        resp = client.get("/health", headers={"X-Request-ID": raw})
+        echoed = resp.headers["X-Request-ID"]
+        assert echoed != raw
+        uuid.UUID(echoed)  # a generated UUID, not a truncated client id
+
+
+def test_request_id_unsafe_replaced_with_uuid():
+    client = make_client()
+    for raw in ["has space", 'has"quote', "has/slash", "-leading-dash"]:
+        resp = client.get("/health", headers={"X-Request-ID": raw})
+        echoed = resp.headers["X-Request-ID"]
+        assert echoed != raw
+        uuid.UUID(echoed)

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 58 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 61 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -81,7 +81,10 @@ with `citations: []` — a broken vector store never takes the API down.
   retried with exponential backoff, up to 3 attempts, 60s timeout.
   A 400 from the provider is not retried.
 - **Observability:** structured JSON logs, `X-Request-ID` on every
-  response, `/health` + `/ready`, and a server-side latency breakdown
+  response (a client-supplied id is honoured only if it is a bounded
+  log-safe token — at most 128 chars of `[A-Za-z0-9._:-]` starting
+  alphanumeric; overlong/unsafe ids are replaced with a generated
+  UUID instead of being echoed and logged verbatim), `/health` + `/ready`, and a server-side latency breakdown
   on every answer — `retrieval_ms`, `generation_ms`, and their sum
   `latency_ms` (monotonic clock; excludes validation/serialisation),
   on both `/chat` and the `/chat/stream` `done` event, refusals

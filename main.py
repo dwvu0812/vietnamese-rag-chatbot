@@ -852,9 +852,26 @@ app.add_middleware(
 )
 
 
+# A client-supplied X-Request-ID is honoured only as a bounded, log-safe
+# token: at most 128 chars of [A-Za-z0-9._:-] starting alphanumeric,
+# which covers UUIDs, ULIDs and dotted/colon service ids. Anything else
+# (overlong, spaces, quotes, slashes) is replaced with a generated UUID
+# instead of rejecting the request, because the id is observability
+# plumbing, not part of the client's contract — but echoed/logged
+# verbatim, one header could bloat every JSON log line without bound.
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def _bounded_request_id(raw: str | None) -> str:
+    candidate = (raw or "").strip()
+    if _REQUEST_ID_RE.fullmatch(candidate):
+        return candidate
+    return str(uuid.uuid4())
+
+
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    request_id = _bounded_request_id(request.headers.get("X-Request-ID"))
     request_id_var.set(request_id)
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
