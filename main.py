@@ -38,6 +38,7 @@ Then ``GET /health`` and ``POST /chat {"question": "RAG là gì?"}``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -609,7 +610,7 @@ class BM25Index:
     """BM25 (Okapi) over the ingested chunks, no extra dependency.
 
     The corpus here is a personal docs folder, so an in-memory index
-    rebuilt when the chunk count changes is plenty; a search engine
+    rebuilt when the chunk contents change is plenty; a search engine
     would be infrastructure in search of a problem.
     """
 
@@ -689,7 +690,7 @@ class ChromaRetriever:
         self._settings = settings_
         self._collection = None
         self._bm25: BM25Index | None = None
-        self._bm25_count = -1
+        self._bm25_fingerprint: str | None = None
 
     def _get_collection(self):
         if self._collection is not None:
@@ -708,22 +709,39 @@ class ChromaRetriever:
         except Exception:  # noqa: BLE001 - retrieval is best-effort
             return False
 
-    def _get_bm25(self, collection, count: int) -> BM25Index:
+    def _get_bm25(self, collection) -> BM25Index:
         # Rebuild when ingest (a separate process) changed the corpus.
-        if self._bm25 is None or count != self._bm25_count:
-            data = collection.get(include=["documents", "metadatas"])
-            chunks = []
-            for doc, meta in zip(data.get("documents") or [], data.get("metadatas") or []):
-                meta = meta or {}
-                chunks.append(
-                    RetrievedChunk(
-                        source=str(meta.get("source", "docs")),
-                        chunk_index=int(meta.get("chunk_index", 0)),
-                        text=doc,
-                    )
-                )
+        # The cache key is a fingerprint of the chunk contents, not the
+        # chunk count: editing a document and re-ingesting with
+        # --reset often lands on exactly the same count, and a
+        # count-keyed cache then served the old text (and missed the
+        # new terms) until the server restarted — while the vector
+        # side, queried live, already had the new text, so the two
+        # halves of hybrid retrieval disagreed. Fetching the texts to
+        # fingerprint them is the same order of work as the BM25 scan
+        # over the corpus that follows; tokenising and rebuilding the
+        # index still happen only when the fingerprint changes.
+        data = collection.get(include=["documents", "metadatas"])
+        chunks = []
+        digest = hashlib.sha256()
+        for doc, meta in zip(data.get("documents") or [], data.get("metadatas") or []):
+            meta = meta or {}
+            chunk = RetrievedChunk(
+                source=str(meta.get("source", "docs")),
+                chunk_index=int(meta.get("chunk_index", 0)),
+                text=doc,
+            )
+            chunks.append(chunk)
+            digest.update(chunk.source.encode("utf-8"))
+            digest.update(b"\x00")
+            digest.update(str(chunk.chunk_index).encode("ascii"))
+            digest.update(b"\x00")
+            digest.update(chunk.text.encode("utf-8"))
+            digest.update(b"\x00")
+        fingerprint = digest.hexdigest()
+        if self._bm25 is None or fingerprint != self._bm25_fingerprint:
             self._bm25 = BM25Index(chunks)
-            self._bm25_count = count
+            self._bm25_fingerprint = fingerprint
         return self._bm25
 
     def _vector_candidates(self, collection, question: str) -> list[RetrievedChunk]:
@@ -753,7 +771,7 @@ class ChromaRetriever:
             count = collection.count()
             if count == 0:
                 return []
-            bm25_ranked = self._get_bm25(collection, count).search(
+            bm25_ranked = self._get_bm25(collection).search(
                 question, _FUSION_CANDIDATE_K
             )
         except Exception:  # noqa: BLE001 - never fail /chat for retrieval

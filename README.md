@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 61 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 63 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -57,7 +57,10 @@ fusion — vector distances and BM25 scores are never added raw. Both
 sides accent-fold Vietnamese first, so a diacritic-free query
 ("tai lieu") still matches "tài liệu" (đ included — NFKD alone does
 not decompose it). No embedding key? Retrieval degrades to BM25-only
-instead of no context. Top-3 fused chunks → grounded answer with
+instead of no context. The BM25 index is cached by a fingerprint of
+the chunk contents, so editing a document and re-ingesting (even at
+the same chunk count) is picked up without a server restart. Top-3
+fused chunks → grounded answer with
 real citations. If the documents do not cover the question, the model
 is told to reply with one exact sentence instead of inventing an
 answer, and the API returns `refused: true` with `citations: []` —

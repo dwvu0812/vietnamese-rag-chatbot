@@ -104,3 +104,37 @@ def test_retrieve_falls_back_to_bm25_without_embedding_key(monkeypatch):
     retriever = make_retriever(monkeypatch, no_key)
     ranked = retriever.retrieve("BM25 xep hang tai lieu")
     assert ranked[0].source == "docs/bm25.md"
+
+
+def test_bm25_rebuilds_when_text_changes_at_same_chunk_count(monkeypatch):
+    # Editing a doc and re-ingesting with --reset often keeps the exact
+    # chunk count. A count-keyed cache served the old text until the
+    # server restarted; the fingerprint must catch the edit.
+    def no_key(q):
+        raise RuntimeError("no embedding key configured")
+
+    retriever = make_retriever(monkeypatch, no_key)
+    assert retriever.retrieve("pho bo nuoc dung")[0].source == "docs/cooking.md"
+    retriever._collection._chunks = [
+        CHUNKS[0],
+        CHUNKS[1],
+        RetrievedChunk("docs/cooking.md", 0, "Banh mi pate trung op la."),
+    ]
+    assert retriever._collection.count() == len(CHUNKS)
+    ranked = retriever.retrieve("banh mi pate")
+    assert ranked and ranked[0].source == "docs/cooking.md"
+    assert "Banh mi" in ranked[0].text
+    # The old terms are gone too, not just shadowed by the new ones.
+    assert retriever.retrieve("pho bo nuoc dung") == []
+
+
+def test_bm25_index_reused_when_corpus_unchanged(monkeypatch):
+    def no_key(q):
+        raise RuntimeError("no embedding key configured")
+
+    retriever = make_retriever(monkeypatch, no_key)
+    retriever.retrieve("truy xuat tai lieu")
+    first = retriever._bm25
+    retriever.retrieve("xep hang tu khoa")
+    # Same contents -> same index object, no re-tokenising per query.
+    assert retriever._bm25 is first
