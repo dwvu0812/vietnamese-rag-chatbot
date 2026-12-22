@@ -53,7 +53,7 @@ import urllib.request
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, MutableMapping
 from typing import Any, Literal, Protocol
 
 from dotenv import load_dotenv
@@ -859,6 +859,98 @@ def get_retriever() -> ChromaRetriever:
 # App: request id, rate limit, CORS, error handling.
 # ---------------------------------------------------------------------------
 
+
+def _chat_body_limit_bytes() -> int:
+    """Largest legitimate /chat body, in bytes, under current settings.
+
+    The question/history length caps are enforced on the *parsed*
+    JSON (pydantic max_length, then _validate_question), so without
+    a byte cap a client could make the server buffer and parse a
+    body of any size before those caps ever run — the rate limit
+    counts requests, not bytes. The worst legitimate body is the
+    question plus MAX_HISTORY_TURNS history turns, each at the
+    operator cap, with every character JSON-escaped as \\uXXXX
+    (6 bytes); the per-turn and fixed allowances cover keys, roles
+    and punctuation. Deriving the cap from MAX_QUESTION_LENGTH keeps
+    a raised operator cap working instead of silently 413-ing it.
+    """
+    per_turn = settings.max_question_length * 6 + 64
+    return (MAX_HISTORY_TURNS + 1) * per_turn + 4096
+
+
+class ChatBodySizeLimitMiddleware:
+    """Reject oversized /chat bodies with 413 before JSON parsing.
+
+    Pure ASGI (not BaseHTTPMiddleware) so the byte count is the
+    actual streamed body: a chunked request with no Content-Length
+    is counted as it arrives and cut off at the cap, not trusted
+    from its headers. Bodies under the cap are replayed to the app
+    byte-for-byte. Only the two public chat paths are capped; they
+    are the only routes that take a request body.
+    """
+
+    def __init__(self, app: Callable[..., Awaitable[None]]) -> None:
+        self.app = app
+
+    async def __call__(
+        self,
+        scope: MutableMapping[str, Any],
+        receive: Callable[[], Awaitable[MutableMapping[str, Any]]],
+        send: Callable[[MutableMapping[str, Any]], Awaitable[None]],
+    ) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or scope["path"] not in ("/chat", "/chat/stream")
+        ):
+            await self.app(scope, receive, send)
+            return
+        limit = _chat_body_limit_bytes()
+        # Fast path: a declared length over the cap needs no reading.
+        for name, value in scope.get("headers", []):
+            if name.lower() == b"content-length":
+                try:
+                    declared = int(value)
+                except ValueError:
+                    declared = 0
+                if declared > limit:
+                    await self._reject(scope, receive, send, limit)
+                    return
+                break
+        messages: list[MutableMapping[str, Any]] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            messages.append(message)
+            total += len(message.get("body", b""))
+            if total > limit:
+                await self._reject(scope, receive, send, limit)
+                return
+            if not message.get("more_body", False):
+                break
+
+        async def replay() -> MutableMapping[str, Any]:
+            if messages:
+                return messages.pop(0)
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+    @staticmethod
+    async def _reject(scope, receive, send, limit: int) -> None:
+        response = JSONResponse(
+            status_code=413,
+            content={
+                "detail": (
+                    f"Request body too large: limit is {limit} bytes."
+                )
+            },
+        )
+        await response(scope, receive, send)
+
+
 app = FastAPI(title="rag-chatbot-starter", version="1.0.0")
 
 app.add_middleware(
@@ -868,6 +960,10 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+# Added before the request-id middleware below so a 413 still
+# carries X-Request-ID (later-added middleware wraps earlier ones).
+app.add_middleware(ChatBodySizeLimitMiddleware)
 
 
 # A client-supplied X-Request-ID is honoured only as a bounded, log-safe

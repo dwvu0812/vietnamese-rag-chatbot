@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 67 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 71 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -94,7 +94,13 @@ with `citations: []` — a broken vector store never takes the API down.
   included. A slow answer says whether retrieval or the model ate
   the time; `tests/test_latency.py` pins each side against fakes that
   sleep known amounts.
-- **Safety:** rate limit 60 req/min per IP on `/chat` + `/chat/stream` — the
+- **Safety:** request bodies on `/chat` + `/chat/stream` are capped in
+  bytes before JSON parsing (413, chunked bodies counted as they stream;
+  the cap is derived from `MAX_QUESTION_LENGTH` × 11 turns × 6-byte
+  `\uXXXX` escaping, so a raised operator cap raises it too — the
+  question/history length caps alone only ran on already-parsed JSON,
+  and the rate limit counts requests, not bytes); rate limit
+  60 req/min per IP on `/chat` + `/chat/stream` — the
   429 carries an honest `Retry-After` (real seconds until the oldest hit
   leaves the 60s window, not a flat 60) and stale IPs are pruned so limiter
   state stays bounded (`tests/test_rate_limit.py`); `MAX_QUESTION_LENGTH`
