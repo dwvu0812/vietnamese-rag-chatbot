@@ -65,6 +65,69 @@ QUESTIONS: list[dict] = [
 ]
 
 
+_QUESTION_KEYS = {"question", "keywords", "keyword_mode", "expect_retrieved", "dont_know"}
+
+
+def validate_questions(questions: list[dict] = QUESTIONS) -> None:
+    """Fail fast on a malformed eval spec, naming the offending case.
+
+    The specs are hand-edited dicts and score_case reads them with .get(),
+    so a typo fails silently instead of loudly: "dontknow" turns the
+    out-of-doc case into an in-doc one that must carry citations, a
+    keyword_mode typo falls back to requiring every keyword, and an
+    in-doc case with no keywords passes the keyword check vacuously.
+    Each of those reads as an agent regression in the results table
+    when the spec, not the agent, is broken. Same hardening the other
+    agents' eval loaders got on 2026-12-22.
+    """
+    if not isinstance(questions, list) or not questions:
+        raise ValueError("eval questions must be a non-empty list")
+    seen: set[str] = set()
+    for i, spec in enumerate(questions):
+        where = f"eval question #{i + 1}"
+        if not isinstance(spec, dict):
+            raise ValueError(f"{where}: not a dict")
+        unknown = set(spec) - _QUESTION_KEYS
+        if unknown:
+            raise ValueError(f"{where}: unknown key(s) {sorted(unknown)}")
+        question = spec.get("question")
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError(f"{where}: question must be a non-empty string")
+        where = f"eval question {question!r}"
+        if question in seen:
+            raise ValueError(f"{where}: duplicate question double-weights one case")
+        seen.add(question)
+        keywords = spec.get("keywords")
+        if not isinstance(keywords, list) or any(
+            not isinstance(k, str) or not k.strip() for k in keywords
+        ):
+            raise ValueError(f"{where}: keywords must be a list of non-empty strings")
+        mode = spec.get("keyword_mode", "all")
+        if mode not in ("all", "any"):
+            raise ValueError(f"{where}: keyword_mode must be 'all' or 'any'")
+        for flag in ("expect_retrieved", "dont_know"):
+            if flag in spec and not isinstance(spec[flag], bool):
+                raise ValueError(f"{where}: {flag} must be a bool")
+        if spec.get("dont_know"):
+            # score_case ignores keywords/expect_retrieved for refusals,
+            # so carrying them only misleads whoever edits the spec next.
+            if keywords:
+                raise ValueError(f"{where}: dont_know case must have no keywords")
+            if spec.get("expect_retrieved"):
+                raise ValueError(f"{where}: dont_know case cannot expect retrieval")
+            if "keyword_mode" in spec:
+                raise ValueError(f"{where}: dont_know case has no keyword_mode")
+        else:
+            if not keywords:
+                raise ValueError(
+                    f"{where}: in-doc case needs keywords, else it passes vacuously"
+                )
+            if spec.get("expect_retrieved") is not True:
+                raise ValueError(f"{where}: in-doc case must set expect_retrieved=True")
+            if mode == "any" and len(keywords) < 2:
+                raise ValueError(f"{where}: keyword_mode='any' needs 2+ keywords")
+
+
 @dataclass
 class Result:
     question: str
@@ -150,6 +213,7 @@ def ask(client: httpx.Client, base_url: str, question: str) -> dict:
 
 
 def run(base_url: str) -> list[Result]:
+    validate_questions()
     results: list[Result] = []
     # trust_env=False: khong doc proxy tu bien moi truong cua may.
     # API chay tren localhost, phai goi thang, khong di qua proxy.
@@ -168,6 +232,9 @@ def main() -> int:
 
     try:
         results = run(args.base_url.rstrip("/"))
+    except ValueError as exc:
+        print(f"Eval spec loi: {exc}", file=sys.stderr)
+        return 2
     except httpx.HTTPError as exc:
         print(f"Khong goi duoc API o {args.base_url}: {exc}", file=sys.stderr)
         print("Hay chay server truoc: uvicorn main:app --reload", file=sys.stderr)

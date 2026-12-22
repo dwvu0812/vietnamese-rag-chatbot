@@ -6,7 +6,9 @@ of two required keywords, a refusal that still carried citations, and
 an in-doc question the model refused.
 """
 
-from eval import QUESTIONS, score_case
+import pytest
+
+from eval import QUESTIONS, score_case, validate_questions
 
 CITATION = {"source": "docs/gioi-thieu.md", "chunk": 0, "text": "..."}
 
@@ -66,3 +68,47 @@ def test_legacy_server_without_refused_flag_falls_back_to_text():
     spec = QUESTIONS[3]
     legacy = {"answer": "Tôi không biết.", "citations": [], "retrieved": True}
     assert score_case(spec, legacy).passed
+
+
+def test_shipped_questions_are_valid():
+    validate_questions()  # the 4 shipped specs must pass their own gate
+    validate_questions(QUESTIONS)
+
+
+def test_typo_keys_and_bad_keyword_mode_are_named():
+    # "dontknow" would silently score the refusal case as in-doc.
+    bad = [dict(q) for q in QUESTIONS]
+    bad[3] = {"question": "Thu do cua Phap?", "keywords": [], "dontknow": True}
+    with pytest.raises(ValueError, match="unknown key"):
+        validate_questions(bad)
+    bad_mode = [dict(q) for q in QUESTIONS]
+    bad_mode[1]["keyword_mode"] = "ay"  # would silently fall back to "all"
+    with pytest.raises(ValueError, match="keyword_mode"):
+        validate_questions(bad_mode)
+
+
+def test_vacuous_and_contradictory_cases_rejected():
+    vacuous = [{"question": "Chunk la gi?", "keywords": [], "expect_retrieved": True}]
+    with pytest.raises(ValueError, match="vacuously"):
+        validate_questions(vacuous)
+    contradictory = [
+        {
+            "question": "Thu do cua Phap?",
+            "keywords": ["Paris"],
+            "expect_retrieved": True,
+            "dont_know": True,
+        }
+    ]
+    with pytest.raises(ValueError, match="dont_know"):
+        validate_questions(contradictory)
+    no_retrieval = [{"question": "Chunk la gi?", "keywords": ["chunk"]}]
+    with pytest.raises(ValueError, match="expect_retrieved"):
+        validate_questions(no_retrieval)
+
+
+def test_empty_and_duplicate_questions_rejected():
+    with pytest.raises(ValueError, match="non-empty"):
+        validate_questions([])
+    dup = [dict(QUESTIONS[0]), dict(QUESTIONS[0])]
+    with pytest.raises(ValueError, match="duplicate"):
+        validate_questions(dup)

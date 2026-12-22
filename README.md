@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 63 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 67 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -180,7 +180,12 @@ The scorer itself is unit-tested offline (`tests/test_eval.py`, no
 server or key): an in-doc answer must be retrieved, carry citations,
 contain all required keywords (`keyword_mode: "any"` only where two
 phrasings are interchangeable) and not be refused; an out-of-doc
-refusal must carry no citations. The live table above predates that
+refusal must carry no citations. The specs themselves are validated
+before any HTTP call (`validate_questions`): a typo'd key, a bad
+`keyword_mode`, an in-doc case with no keywords (which would pass
+vacuously), or a contradictory `dont_know` case fails fast naming the
+case instead of reading as an agent regression. The live table above
+predates that
 stricter scorer and has not been re-measured against it yet.
 
 ## Configuration
