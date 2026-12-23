@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 75 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 80 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -107,9 +107,12 @@ with `citations: []` — a broken vector store never takes the API down.
   is a real operator cap (raisable to a 100,000-char abuse ceiling —
   the request model used to hardcode 2,000 and silently ignore a raised
   cap; history turns follow the same cap, after a hardcoded 4,000 let a
-  lowered cap be bypassed via 10 x 4,000 history chars) and invalid settings (0/negative cap, rate limit, timeout,
-  top-k) fail at startup instead of booting broken
-  (`tests/test_settings.py`); every response carries `Cache-Control: no-store` +
+  lowered cap be bypassed via 10 x 4,000 history chars) and invalid settings (0/negative cap, rate limit, top-k;
+  a non-finite or non-positive timeout — `LLM_TIMEOUT_SECONDS=nan`
+  used to boot, since NaN comparisons are always False, and `inf`
+  silently removed the bound) fail at startup instead of booting
+  broken; the timeout also bounds Gemini embedding calls, which
+  used to hardcode 60s (`tests/test_settings.py`); every response carries `Cache-Control: no-store` +
   `X-Content-Type-Options: nosniff` + `Referrer-Policy: no-referrer`
   (outermost middleware, so 413/429 errors carry them too; a
   downstream header is never overwritten); CORS allow-list via env,

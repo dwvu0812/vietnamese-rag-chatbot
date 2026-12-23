@@ -169,9 +169,16 @@ class Settings:
                 "RATE_LIMIT_PER_MINUTE must be >= 1, "
                 f"got {self.rate_limit_per_minute}"
             )
-        if self.llm_timeout_seconds <= 0:
+        # Finite, not just positive: float("nan") parses from the env
+        # and every NaN comparison is False, so a bare `<= 0` check
+        # let LLM_TIMEOUT_SECONDS=nan boot into provider calls with a
+        # NaN timeout; `inf` booted too and silently removed the
+        # timeout bound the operator thought they had set.
+        if not math.isfinite(self.llm_timeout_seconds) or (
+            self.llm_timeout_seconds <= 0
+        ):
             raise ValueError(
-                "LLM_TIMEOUT_SECONDS must be > 0, "
+                "LLM_TIMEOUT_SECONDS must be a finite number > 0, "
                 f"got {self.llm_timeout_seconds}"
             )
         if self.retrieval_top_k < 1:
@@ -824,7 +831,13 @@ def embed_text(text: str) -> list[float]:
         req.add_header("Content-Type", "application/json")
         req.add_header("x-goog-api-key", settings.gemini_api_key)
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            # The operator timeout bounds embedding calls too: this
+            # used to hardcode 60s, so lowering LLM_TIMEOUT_SECONDS
+            # to bound latency/cost still left retrieval waiting a
+            # full minute on a hung embedding request.
+            with urllib.request.urlopen(
+                req, timeout=settings.llm_timeout_seconds
+            ) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             raise HTTPException(

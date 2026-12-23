@@ -11,6 +11,9 @@ lowered cap was bypassable via 10 x 4000 history chars into the
 prompt. History turns now follow the same operator cap.
 """
 
+import json
+import math
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -86,12 +89,53 @@ def test_env_var_parsed(monkeypatch):
         {"max_question_length": QUESTION_HARD_CEILING + 1},
         {"rate_limit_per_minute": 0},
         {"llm_timeout_seconds": 0},
+        # float("nan") parses from the env and NaN comparisons are
+        # always False, so a bare `<= 0` check let it boot; inf
+        # silently removed the timeout bound.
+        {"llm_timeout_seconds": math.nan},
+        {"llm_timeout_seconds": math.inf},
+        {"llm_timeout_seconds": -math.inf},
         {"retrieval_top_k": 0},
     ],
 )
 def test_invalid_settings_fail_at_startup(kwargs):
     with pytest.raises(ValueError):
         Settings(**kwargs)
+
+
+def test_nan_timeout_env_fails_at_startup(monkeypatch):
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "nan")
+    with pytest.raises(ValueError, match="LLM_TIMEOUT_SECONDS"):
+        Settings()
+
+
+def test_embedding_call_uses_operator_timeout(monkeypatch):
+    # embed_text hardcoded timeout=60, so lowering
+    # LLM_TIMEOUT_SECONDS still left retrieval waiting a full
+    # minute on a hung Gemini embedding request.
+    monkeypatch.setattr(main.settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(main.settings, "llm_timeout_seconds", 7.5)
+    seen = {}
+
+    class _FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {"embedding": {"values": [0.1, 0.2]}}
+            ).encode("utf-8")
+
+    def _fake_urlopen(req, timeout=None):
+        seen["timeout"] = timeout
+        return _FakeResponse()
+
+    monkeypatch.setattr(main.urllib.request, "urlopen", _fake_urlopen)
+    assert main.embed_text("RAG la gi?") == [0.1, 0.2]
+    assert seen["timeout"] == 7.5
 
 
 def test_hard_ceiling_still_bounds_payload():
