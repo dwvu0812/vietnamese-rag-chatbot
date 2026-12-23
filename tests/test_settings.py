@@ -198,3 +198,47 @@ def test_history_hard_ceiling_still_bounds_payload():
                 {"role": "user", "content": "x" * (QUESTION_HARD_CEILING + 1)}
             ],
         )
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        ("RETRIEVAL_TOP_K", "abc"),
+        ("MAX_QUESTION_LENGTH", ""),
+        ("RATE_LIMIT_PER_MINUTE", "1.5"),
+        ("LLM_TIMEOUT_SECONDS", "abc"),
+    ],
+)
+def test_garbage_numeric_env_names_the_variable(monkeypatch, name, raw):
+    # Bare int()/float() on the env raised "invalid literal for
+    # int()" without saying which of the four knobs was mistyped.
+    monkeypatch.setenv(name, raw)
+    with pytest.raises(ValueError, match=name):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"retrieval_top_k": True},
+        {"max_question_length": 2000.0},
+        {"rate_limit_per_minute": "60"},
+        {"llm_timeout_seconds": True},
+        {"llm_timeout_seconds": "60"},
+    ],
+)
+def test_wrong_type_settings_rejected(kwargs):
+    # bool is an int subclass and float/str values slipped past
+    # the range checks in __post_init__ when constructed directly.
+    with pytest.raises(TypeError):
+        Settings(**kwargs)
+
+
+def test_numeric_env_vars_parsed(monkeypatch):
+    monkeypatch.setenv("RETRIEVAL_TOP_K", "5")
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "30")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "12.5")
+    parsed = Settings()
+    assert parsed.retrieval_top_k == 5
+    assert parsed.rate_limit_per_minute == 30
+    assert parsed.llm_timeout_seconds == 12.5

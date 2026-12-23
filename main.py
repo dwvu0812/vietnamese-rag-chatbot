@@ -107,6 +107,26 @@ logger.propagate = False
 QUESTION_HARD_CEILING = 100_000
 
 
+def _env_int(name: str, default: str) -> int:
+    raw = os.getenv(name, default)
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(
+            f"{name} must be an integer, got {raw!r}"
+        ) from None
+
+
+def _env_float(name: str, default: str) -> float:
+    raw = os.getenv(name, default)
+    try:
+        return float(raw)
+    except ValueError:
+        raise ValueError(
+            f"{name} must be a number, got {raw!r}"
+        ) from None
+
+
 @dataclass
 class Settings:
     openai_api_key: str | None = field(
@@ -131,16 +151,16 @@ class Settings:
     )
     chroma_collection: str = "docs"
     retrieval_top_k: int = field(
-        default_factory=lambda: int(os.getenv("RETRIEVAL_TOP_K", "3"))
+        default_factory=lambda: _env_int("RETRIEVAL_TOP_K", "3")
     )
     max_question_length: int = field(
-        default_factory=lambda: int(os.getenv("MAX_QUESTION_LENGTH", "2000"))
+        default_factory=lambda: _env_int("MAX_QUESTION_LENGTH", "2000")
     )
     rate_limit_per_minute: int = field(
-        default_factory=lambda: int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
+        default_factory=lambda: _env_int("RATE_LIMIT_PER_MINUTE", "60")
     )
     llm_timeout_seconds: float = field(
-        default_factory=lambda: float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
+        default_factory=lambda: _env_float("LLM_TIMEOUT_SECONDS", "60")
     )
     llm_max_retries: int = 3
     cors_origins: list[str] = field(
@@ -155,6 +175,27 @@ class Settings:
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
 
     def __post_init__(self) -> None:
+        # Direct construction gets the same contract as the env:
+        # bool is an int subclass (True >= 1 passed every range
+        # check below) and 1.5 / "60" slipped through comparisons
+        # or crashed later, far from the typo.
+        for name, value in (
+            ("RETRIEVAL_TOP_K", self.retrieval_top_k),
+            ("MAX_QUESTION_LENGTH", self.max_question_length),
+            ("RATE_LIMIT_PER_MINUTE", self.rate_limit_per_minute),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"{name} must be an integer, got {value!r}"
+                )
+        if isinstance(self.llm_timeout_seconds, bool) or not isinstance(
+            self.llm_timeout_seconds, (int, float)
+        ):
+            raise TypeError(
+                "LLM_TIMEOUT_SECONDS must be a number, "
+                f"got {self.llm_timeout_seconds!r}"
+            )
+        self.llm_timeout_seconds = float(self.llm_timeout_seconds)
         # Fail at startup on values that would reject every request
         # or disable a bound, instead of booting into a broken app:
         # a 0/negative cap, rate limit, timeout, or top-k is an
