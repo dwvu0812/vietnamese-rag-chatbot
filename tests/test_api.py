@@ -527,3 +527,65 @@ def test_body_limit_covers_worst_case_legit_body(monkeypatch):
         }
         encoded = json.dumps(worst, ensure_ascii=True).encode()
         assert len(encoded) <= main._chat_body_limit_bytes()
+
+
+def test_security_headers_on_health():
+    client = make_client()
+    resp = client.get("/health")
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert resp.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_security_headers_on_chat_answer():
+    """Chat answers carry the user's question/history; they must
+    never be stored by a browser or intermediary cache."""
+    client = make_client(chunks=[RetrievedChunk("docs/a.md", 0, "hello")])
+    resp = client.post("/chat", json={"question": "RAG là gì?"})
+    assert resp.status_code == 200
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_security_headers_on_413():
+    """The body-cap 413 is raised by inner middleware; the security
+    headers wrap it because that middleware is outermost."""
+    client = make_client()
+    limit = main._chat_body_limit_bytes()
+    resp = client.post(
+        "/chat",
+        content=b"x" * (limit + 1),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 413
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_security_headers_never_overwrite_downstream():
+    import asyncio
+
+    sent = []
+
+    async def downstream(scope, receive, send):
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"cache-control", b"public, max-age=60")],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/health", "headers": []}
+    asyncio.run(main.SecurityHeadersMiddleware(downstream)(scope, receive, send))
+    headers = dict(sent[0]["headers"])
+    assert headers[b"cache-control"] == b"public, max-age=60"
+    assert headers[b"x-content-type-options"] == b"nosniff"
+    assert headers[b"referrer-policy"] == b"no-referrer"
