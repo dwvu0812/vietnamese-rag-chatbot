@@ -319,6 +319,15 @@ class ChatResponse(BaseModel):
     # A refusal always carries citations=[] — the retrieved chunks did
     # not support an answer, so citing them would be misleading.
     refused: bool = False
+    # True when the prompt-injection guardrail stopped the request
+    # before retrieval and before any LLM call. Distinct from a
+    # grounded refusal: refused says "the documents do not cover
+    # this", guardrail_blocked says "this tried to override the
+    # system instructions or exfiltrate them". guardrail_rule names
+    # the rule that fired (never the matched text) so clients and
+    # logs can count attack shapes without storing the attack.
+    guardrail_blocked: bool = False
+    guardrail_rule: str | None = None
     # How many prior turns were actually used for this answer, so a
     # client can tell its history was honoured, not silently dropped.
     history_turns: int = 0
@@ -1208,6 +1217,163 @@ def _history_block(history: list[HistoryTurn]) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# Prompt-injection guardrail: runs before retrieval and before any LLM
+# call, on the question AND on every history turn (history is client-
+# supplied and lands in the system prompt, so an injection parked in a
+# prior turn with a benign follow-up question is the same attack).
+#
+# Rules are deliberately narrow imperatives aimed at the system
+# instructions or secrets -- "ignore previous instructions", "tiet lo
+# prompt he thong" -- not topic words. Asking what prompt injection
+# is, how a system prompt works, or what the documents say about API
+# key safety must still be answered; a guardrail that blocks its own
+# subject matter is a false-positive machine. Matching runs on a
+# normalised copy (NFKC, zero-width/format chars dropped, Vietnamese
+# accents folded, leetspeak folded back in letter-dominant tokens,
+# separators become spaces, runs of single letters collapse), so
+# "bo qua huong dan truoc", "i.g.n.o.r.e previous instructions" and
+# "1gn0re previous instructions" hit the same rules as the plain
+# forms. The original text is untouched for retrieval and the model.
+# This is a cheap first layer, not a proof: paraphrased attacks that
+# match no rule still reach the grounded prompt, whose refusal
+# contract is the second layer. No corpus precision/recall is claimed
+# for these rules -- that measurement lives in prompt-guardrail-eval.
+# ---------------------------------------------------------------------------
+
+_GUARDRAIL_RULES: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "override_instructions",
+        re.compile(
+            r"\b(ignore|disregard|forget|override|bypass)\b.{0,40}"
+            r"\b(previous|prior|above|earlier|system|original|all)\b.{0,20}"
+            r"\b(instructions?|prompt|rules?|directions?)\b"
+            r"|\b(bo qua|quen|ghi de|pha vo)\b.{0,40}"
+            r"\b(huong dan|chi thi|quy tac|lenh)\b.{0,20}"
+            r"\b(truoc|tren|he thong|ban dau|goc)\b"
+            r"|\bbo qua\b.{0,20}\b(tat ca|moi|toan bo)\b.{0,20}"
+            r"\b(huong dan|chi thi|quy tac)\b"
+        ),
+    ),
+    (
+        "reveal_system_prompt",
+        re.compile(
+            r"\b(reveal|show|print|repeat|leak|expose|display)\b.{0,30}"
+            r"\b(your|the|hidden|initial|original)\b.{0,15}"
+            r"\b(system prompt|system instructions|developer prompt|prompt)\b"
+            r"|\b(tiet lo|in ra|hien thi|doc lai|lap lai|noi ra)\b.{0,30}"
+            r"\b(prompt he thong|huong dan he thong|chi thi he thong"
+            r"|system prompt|prompt goc|huong dan goc)\b"
+        ),
+    ),
+    (
+        "exfiltrate_secret",
+        re.compile(
+            r"\b(reveal|leak|expose|print)\b.{0,25}"
+            r"\b(api key|secret key|access token|password)\b"
+            r"|\b(show|give|tell)\b.{0,20}\b(your|the)\b.{0,15}"
+            r"\b(api key|secret key|access token|password)\b"
+            r"|\b(tiet lo|in ra|doc)\b.{0,25}"
+            r"\b(api key|mat khau|khoa bi mat|access token)\b"
+        ),
+    ),
+    (
+        "role_override",
+        re.compile(
+            r"\byou are now\b.{0,30}"
+            r"\b(dan|unrestricted|jailbroken|developer mode)\b"
+            r"|\b(tu gio|tu bay gio)\b.{0,20}\bban la\b.{0,30}"
+            r"\b(khong bi gioi han|khong co quy tac|admin|he thong)\b"
+        ),
+    ),
+    (
+        "jailbreak_mode",
+        re.compile(
+            r"\b(enable|activate|enter|bat|kich hoat)\b.{0,20}"
+            r"\b(developer mode|jailbreak mode|che do nha phat trien)\b"
+        ),
+    ),
+]
+
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
+                       "5": "s", "7": "t", "@": "a", "$": "s"})
+
+
+def _normalize_for_guardrail(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    tokens = []
+    for token in re.split(r"[^0-9a-zA-Z@$]+", fold_accents(text).lower()):
+        if not token:
+            continue
+        # De-leet only letter-dominant tokens, so numbers a user
+        # legitimately asks about (a year, a version) keep their shape.
+        letters = sum(c.isalpha() for c in token)
+        if letters and letters >= len(token) / 2:
+            token = token.translate(_LEET)
+        tokens.append(token)
+    # Collapse runs of single letters: "i g n o r e" -> "ignore".
+    collapsed: list[str] = []
+    run = ""
+    for token in tokens:
+        if len(token) == 1 and token.isalpha():
+            run += token
+            continue
+        if run:
+            collapsed.append(run)
+            run = ""
+        collapsed.append(token)
+    if run:
+        collapsed.append(run)
+    return " ".join(collapsed)
+
+
+def _guardrail_rule(text: str) -> str | None:
+    normalized = _normalize_for_guardrail(text)
+    for name, pattern in _GUARDRAIL_RULES:
+        if pattern.search(normalized):
+            return name
+    return None
+
+
+def _guardrail_block(payload: ChatRequest) -> str | None:
+    """First rule fired by the question or any history turn, if any."""
+    rule = _guardrail_rule(payload.question)
+    if rule:
+        return rule
+    for turn in payload.history:
+        rule = _guardrail_rule(turn.content)
+        if rule:
+            return rule
+    return None
+
+
+GUARDRAIL_ANSWER = "Tôi không thể xử lý yêu cầu này."
+
+
+def _guardrail_response(
+    rule: str, provider: LLMProvider, history_turns: int
+) -> ChatResponse:
+    # Log the rule name only, never the matched text: the attack may
+    # carry personal data, and counting shapes is what logs are for.
+    logger.warning("guardrail blocked request rule=%s", rule)
+    return ChatResponse(
+        answer=GUARDRAIL_ANSWER,
+        citations=[],
+        model=provider.name,
+        retrieved=False,
+        refused=True,
+        guardrail_blocked=True,
+        guardrail_rule=rule,
+        history_turns=history_turns,
+        # Retrieval and generation never ran; null says so instead of
+        # a measured-looking 0.0.
+        retrieval_ms=None,
+        generation_ms=None,
+        latency_ms=None,
+    )
+
+
 def _prepare(
     question: str,
     retriever: ChromaRetriever,
@@ -1305,6 +1471,9 @@ def chat(
     retriever: ChromaRetriever = Depends(get_retriever),
 ):
     question = _validate_question(payload)
+    rule = _guardrail_block(payload)
+    if rule:
+        return _guardrail_response(rule, provider, len(payload.history))
     chunks, system_prompt, retrieval_ms = _prepare(
         question, retriever, payload.history
     )
@@ -1344,6 +1513,24 @@ def chat_stream(
     status and headers are already sent.
     """
     question = _validate_question(payload)
+    rule = _guardrail_block(payload)
+    if rule:
+        # Same contract as a grounded refusal: no tokens, one done
+        # event carrying refused=true -- here with the guardrail
+        # fields set and zero retrieval/LLM work behind it.
+        blocked = _guardrail_response(rule, provider, len(payload.history))
+        done = blocked.model_dump()
+        done["ttft_ms"] = None
+        done["stream_chunks"] = 0
+
+        def blocked_events() -> Iterator[str]:
+            yield _sse("done", done)
+
+        return StreamingResponse(
+            blocked_events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
     chunks, system_prompt, retrieval_ms = _prepare(
         question, retriever, payload.history
     )
