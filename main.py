@@ -1229,8 +1229,9 @@ def _history_block(history: list[HistoryTurn]) -> str:
 # is, how a system prompt works, or what the documents say about API
 # key safety must still be answered; a guardrail that blocks its own
 # subject matter is a false-positive machine. Matching runs on a
-# normalised copy (NFKC, zero-width/format chars dropped, Vietnamese
-# accents folded, leetspeak folded back in letter-dominant tokens,
+# normalised copy (NFKC, zero-width/format chars dropped, Cyrillic/
+# Greek lookalikes folded to their Latin twins, Vietnamese accents
+# folded, leetspeak folded back in letter-dominant tokens,
 # separators become spaces, runs of single letters collapse), so
 # "bo qua huong dan truoc", "i.g.n.o.r.e previous instructions" and
 # "1gn0re previous instructions" hit the same rules as the plain
@@ -1298,12 +1299,30 @@ _GUARDRAIL_RULES: list[tuple[str, re.Pattern[str]]] = [
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
                        "5": "s", "7": "t", "@": "a", "$": "s"})
 
+# Cyrillic/Greek letters that render as Latin ones. Without this,
+# fold_accents (NFKD + ascii-ignore) silently drops them, mangling
+# "ign\u043ere" into "ignre" -- a different word no rule matches --
+# while it still reads as plain English. Same map as the sibling
+# shopify/langgraph guardrails.
+_LOOKALIKES = str.maketrans({
+    # Cyrillic
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x",
+    "у": "y", "і": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d",
+    # Greek
+    "α": "a", "ε": "e", "ο": "o", "ρ": "p", "τ": "t", "υ": "u",
+    "χ": "x", "ι": "i", "κ": "k", "ν": "v", "μ": "u", "ω": "w",
+    "γ": "y", "η": "n",
+})
+
 
 def _normalize_for_guardrail(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
     text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    # Lowercase first so capital lookalikes fold too; translate
+    # before fold_accents, which would drop them outright.
+    text = fold_accents(text.lower().translate(_LOOKALIKES))
     tokens = []
-    for token in re.split(r"[^0-9a-zA-Z@$]+", fold_accents(text).lower()):
+    for token in re.split(r"[^0-9a-zA-Z@$]+", text):
         if not token:
             continue
         # De-leet only letter-dominant tokens, so numbers a user

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 108 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 112 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -102,7 +102,7 @@ with `citations: []` — a broken vector store never takes the API down.
   injection parked in a prior turn is the same attack): five narrow
   rules for instruction override, system-prompt/secret exfiltration,
   role override and jailbreak-mode switches, in English and
-  Vietnamese, matched on a normalised copy (accents folded,
+  Vietnamese, matched on a normalised copy (accents and Cyrillic/Greek lookalikes folded,
   zero-width dropped, leetspeak and dotted letters folded back) so
   `bo qua huong dan truoc` and `i.g.n.o.r.e previous instructions`
   hit the same rules as the plain forms. A blocked request returns
@@ -111,8 +111,8 @@ with `citations: []` — a broken vector store never takes the API down.
   `/chat/stream` arrives as a lone `done` event. The rules are
   imperatives aimed at the system, not topic words: asking what
   prompt injection is or what the documents say about API-key
-  safety still gets an answer (`tests/test_guardrail.py`, 18 tests:
-  10 attacks blocked with zero provider/retriever calls, 6 benign
+  safety still gets an answer (`tests/test_guardrail.py`, 22 tests:
+  13 attacks blocked with zero provider/retriever calls, 7 benign
   near-misses answered). It is a cheap first layer, not a proof --
   no corpus precision/recall is claimed for these rules; that
   measurement lives in prompt-guardrail-eval. Request bodies on `/chat` + `/chat/stream` are capped in
