@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 112 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 123 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -238,7 +238,7 @@ stricter scorer and has not been re-measured against it yet.
 | `RATE_LIMIT_PER_MINUTE` | `60` | Per-IP limit on `/chat` + `/chat/stream` |
 | `LLM_TIMEOUT_SECONDS` | `60` | LLM request timeout |
 | `LOG_LEVEL` | `INFO` | Log level |
-| `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowed frontend origins |
+| `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowed frontend origins; exact origins only (`*`, paths, credentials rejected at startup — CORS is credentialed) |
 
 Notes: `gemini-2.5-flash-lite` is no longer available to new users (404);
 `gemini-3.8-flash` was temporarily overloaded (503) when tested on
