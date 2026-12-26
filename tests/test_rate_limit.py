@@ -89,3 +89,87 @@ def test_chat_429_carries_retry_after_and_health_is_unlimited():
             assert client.get("/health").status_code == 200
     finally:
         app.dependency_overrides.clear()
+
+
+def _chat_client():
+    app.dependency_overrides[main.get_llm_provider] = lambda: _FakeProvider()
+    app.dependency_overrides[main.get_retriever] = lambda: _FakeRetriever()
+    return TestClient(app)
+
+
+def test_forwarded_for_ignored_by_default(monkeypatch):
+    # Directly exposed, X-Forwarded-For is client-supplied text:
+    # varying it must not mint a fresh bucket per request.
+    monkeypatch.setattr(main.settings, "trust_proxy_headers", False)
+    try:
+        client = _chat_client()
+        for i in range(3):
+            resp = client.post(
+                "/chat",
+                json={"question": "RAG là gì?"},
+                headers={"X-Forwarded-For": f"10.0.0.{i}"},
+            )
+            assert resp.status_code == 200
+        resp = client.post(
+            "/chat",
+            json={"question": "RAG là gì?"},
+            headers={"X-Forwarded-For": "10.0.0.99"},
+        )
+        assert resp.status_code == 429
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_trusted_proxy_buckets_by_rightmost_forwarded_ip(monkeypatch):
+    # Behind one proxy hop the TCP peer is the proxy, so without
+    # this every user shared one bucket. The rightmost entry is the
+    # address the proxy saw; a spoofed prefix left of it is ignored.
+    monkeypatch.setattr(main.settings, "trust_proxy_headers", True)
+    try:
+        client = _chat_client()
+        for i in range(3):
+            resp = client.post(
+                "/chat",
+                json={"question": "RAG là gì?"},
+                headers={"X-Forwarded-For": f"10.0.0.{i}, 203.0.113.7"},
+            )
+            assert resp.status_code == 200
+        # Same real client, new spoofed prefix: still limited.
+        resp = client.post(
+            "/chat",
+            json={"question": "RAG là gì?"},
+            headers={"X-Forwarded-For": "10.9.9.9, 203.0.113.7"},
+        )
+        assert resp.status_code == 429
+        # A different real client behind the same proxy is not.
+        resp = client.post(
+            "/chat",
+            json={"question": "RAG là gì?"},
+            headers={"X-Forwarded-For": "203.0.113.8"},
+        )
+        assert resp.status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_trusted_proxy_malformed_forwarded_falls_back_to_peer(monkeypatch):
+    # Garbage in the header must not become its own bucket (that
+    # would be a fresh allowance per distinct garbage string).
+    monkeypatch.setattr(main.settings, "trust_proxy_headers", True)
+    try:
+        client = _chat_client()
+        for i in range(3):
+            resp = client.post(
+                "/chat",
+                json={"question": "RAG là gì?"},
+                headers={"X-Forwarded-For": f"not-an-ip-{i}"},
+            )
+            assert resp.status_code == 200
+        resp = client.post(
+            "/chat",
+            json={"question": "RAG là gì?"},
+            headers={"X-Forwarded-For": "still-not-an-ip"},
+        )
+        assert resp.status_code == 429
+    finally:
+        app.dependency_overrides.clear()

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 123 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 138 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -124,7 +124,15 @@ with `citations: []` — a broken vector store never takes the API down.
   60 req/min per IP on `/chat` + `/chat/stream` — the
   429 carries an honest `Retry-After` (real seconds until the oldest hit
   leaves the 60s window, not a flat 60) and stale IPs are pruned so limiter
-  state stays bounded (`tests/test_rate_limit.py`); `MAX_QUESTION_LENGTH`
+  state stays bounded (`tests/test_rate_limit.py`). Behind a proxy the TCP
+  peer is the proxy, so every user would share that one bucket and a single
+  spammer would lock out the whole deployment: `TRUST_PROXY_HEADERS=true`
+  (opt-in, default off — on a directly exposed port the header is
+  client-supplied and trusting it would let anyone mint fresh buckets)
+  keys the limiter on the rightmost `X-Forwarded-For` entry, the address
+  the nearest proxy actually saw, ignoring any spoofed prefix to its left;
+  a malformed entry falls back to the TCP peer. That assumes exactly one
+  proxy hop (the usual Render / HF Spaces / single-nginx shape); `MAX_QUESTION_LENGTH`
   is a real operator cap (raisable to a 100,000-char abuse ceiling —
   the request model used to hardcode 2,000 and silently ignore a raised
   cap; history turns follow the same cap, after a hardcoded 4,000 let a
@@ -236,6 +244,7 @@ stricter scorer and has not been re-measured against it yet.
 | `RETRIEVAL_TOP_K` | `3` | Chunks retrieved per question |
 | `MAX_QUESTION_LENGTH` | `2000` | Max question / history-turn length (chars) |
 | `RATE_LIMIT_PER_MINUTE` | `60` | Per-IP limit on `/chat` + `/chat/stream` |
+| `TRUST_PROXY_HEADERS` | `false` | Behind exactly one proxy hop, key the rate limiter on the rightmost `X-Forwarded-For` entry instead of the proxy's IP; leave off when directly exposed (header is spoofable) |
 | `LLM_TIMEOUT_SECONDS` | `60` | LLM request timeout |
 | `LOG_LEVEL` | `INFO` | Log level |
 | `CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowed frontend origins; exact origins only (`*`, paths, credentials rejected at startup — CORS is credentialed) |

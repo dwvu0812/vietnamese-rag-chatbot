@@ -289,3 +289,33 @@ def test_cors_trailing_slash_and_duplicates_normalized():
 def test_empty_cors_origins_allowed():
     # No CORS at all is a legitimate deployment (same-origin only).
     assert Settings(cors_origins=[]).cors_origins == []
+
+
+@pytest.mark.parametrize("raw", ["true", "TRUE", "1", "yes", "on"])
+def test_trust_proxy_headers_env_true(monkeypatch, raw):
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", raw)
+    assert Settings().trust_proxy_headers is True
+
+
+@pytest.mark.parametrize("raw", ["false", "0", "no", "off"])
+def test_trust_proxy_headers_env_false(monkeypatch, raw):
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", raw)
+    assert Settings().trust_proxy_headers is False
+
+
+def test_trust_proxy_headers_default_off(monkeypatch):
+    # XFF trust is opt-in: a directly exposed deploy must not
+    # become spoofable because nobody set the knob.
+    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
+    assert Settings().trust_proxy_headers is False
+
+
+def test_trust_proxy_headers_typo_fails_at_startup(monkeypatch):
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "ture")
+    with pytest.raises(ValueError, match="TRUST_PROXY_HEADERS"):
+        Settings()
+
+
+def test_trust_proxy_headers_non_bool_rejected():
+    with pytest.raises(TypeError, match="TRUST_PROXY_HEADERS"):
+        Settings(trust_proxy_headers="yes")
