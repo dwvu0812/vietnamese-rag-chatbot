@@ -7,6 +7,7 @@ from main import (
     RetrievedChunk,
     Settings,
     fold_accents,
+    index_terms,
     reciprocal_rank_fusion,
     tokenize,
 )
@@ -138,3 +139,49 @@ def test_bm25_index_reused_when_corpus_unchanged(monkeypatch):
     retriever.retrieve("xep hang tu khoa")
     # Same contents -> same index object, no re-tokenising per query.
     assert retriever._bm25 is first
+
+
+PHRASE_CHUNKS = [
+    RetrievedChunk(
+        "docs/ml.md", 0, "Học máy là nhánh của trí tuệ nhân tạo hiện đại."
+    ),
+    RetrievedChunk(
+        "docs/school.md",
+        0,
+        "Học sinh dùng máy tính để học bài mỗi ngày ở trường.",
+    ),
+    RetrievedChunk("docs/cooking.md", 0, "Phở bò cần nước dùng trong và thịt bò tái."),
+]
+
+
+def test_bm25_phrase_beats_scattered_syllables():
+    # Vietnamese words are compounds of syllables: "học máy" is one
+    # word, but syllable-only BM25 scored the school chunk higher
+    # ("học" twice + "máy" once, never adjacent) than the chunk that
+    # actually says "học máy". The bigram term must flip the ranking.
+    ranked = BM25Index(PHRASE_CHUNKS).search("học máy là gì", top_k=3)
+    assert ranked[0].source == "docs/ml.md"
+    assert ranked[1].source == "docs/school.md"
+
+
+def test_bm25_diacritic_free_phrase_query_matches():
+    ranked = BM25Index(PHRASE_CHUNKS).search("hoc may", top_k=3)
+    assert ranked[0].source == "docs/ml.md"
+
+
+def test_index_terms_bigram_needs_true_adjacency():
+    assert "hoc_may" in index_terms("học máy")
+    # A stopword between the syllables means the phrase was not said.
+    assert "hoc_may" not in index_terms("học và máy")
+    # Unigrams are still there: a one-word query keeps working.
+    assert index_terms("BM25") == ["bm25"]
+
+
+def test_bm25_single_word_query_still_ranks():
+    ranked = BM25Index(CHUNKS).search("BM25", top_k=3)
+    assert ranked[0].source == "docs/bm25.md"
+
+
+def test_bm25_phrase_query_no_match_returns_nothing():
+    # Neither syllable appears anywhere: no candidates, not noise.
+    assert BM25Index(PHRASE_CHUNKS).search("thời tiết", top_k=3) == []

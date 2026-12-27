@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 138 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 143 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -58,7 +58,13 @@ BM25 over the same chunks (exact terms), fused by reciprocal rank
 fusion — vector distances and BM25 scores are never added raw. Both
 sides accent-fold Vietnamese first, so a diacritic-free query
 ("tai lieu") still matches "tài liệu" (đ included — NFKD alone does
-not decompose it). No embedding key? Retrieval degrades to BM25-only
+not decompose it). BM25 also indexes adjacent syllable pairs as
+bigram terms ("hoc_may"): Vietnamese words are compounds, and
+syllable-only scoring ranked a chunk where "học" and "máy" merely
+co-occur above the chunk that actually says "học máy" (measured
+1.079 vs 0.924 on a 3-chunk corpus; bigrams flip it to 1.881 vs
+1.067). Pairs spanning a stopword ("học và máy") mint no bigram.
+No embedding key? Retrieval degrades to BM25-only
 instead of no context. The BM25 index is cached by a fingerprint of
 the chunk contents, so editing a document and re-ingesting (even at
 the same chunk count) is picked up without a server restart. Top-3
