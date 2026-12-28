@@ -792,9 +792,15 @@ class BM25Index:
     K1 = 1.5
     B = 0.75
 
-    def __init__(self, chunks: list[RetrievedChunk]) -> None:
+    def __init__(
+        self, chunks: list[RetrievedChunk], use_bigrams: bool = True
+    ) -> None:
+        # use_bigrams=False is the ablation switch retrieval_eval.py
+        # measures against: same index, syllable unigrams only. The
+        # shipped default stays True.
         self.chunks = list(chunks)
-        self._tf = [Counter(index_terms(c.text)) for c in self.chunks]
+        self._terms = index_terms if use_bigrams else tokenize
+        self._tf = [Counter(self._terms(c.text)) for c in self.chunks]
         self._len = [sum(tf.values()) for tf in self._tf]
         self._avg_len = (sum(self._len) / len(self._len)) if self._len else 0.0
         df: Counter[str] = Counter()
@@ -807,7 +813,7 @@ class BM25Index:
         }
 
     def search(self, question: str, top_k: int) -> list[RetrievedChunk]:
-        query = index_terms(question)
+        query = self._terms(question)
         if not query or not self.chunks or self._avg_len == 0:
             return []
         scores: list[float] = []

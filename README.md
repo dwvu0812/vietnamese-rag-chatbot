@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 143 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 148 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -64,6 +64,14 @@ syllable-only scoring ranked a chunk where "học" and "máy" merely
 co-occur above the chunk that actually says "học máy" (measured
 1.079 vs 0.924 on a 3-chunk corpus; bigrams flip it to 1.881 vs
 1.067). Pairs spanning a stopword ("học và máy") mint no bigram.
+That one example is now an ablation, not an anecdote:
+`retrieval_eval.py` runs 12 compound queries over a 24-chunk corpus
+(each target chunk says the compound; each distractor repeats the
+syllables scattered) and measures Recall@1 0.250 → 0.917 and MRR
+0.625 → 0.958 with bigrams, Recall@3 1.000 either way. The one
+remaining miss is "sao lưu" (backup): "sao" is a stopword (it also
+means "why"), so no bigram is minted and the query collapses to
+"luu" — a known limit, pinned by a test, not hidden.
 No embedding key? Retrieval degrades to BM25-only
 instead of no context. The BM25 index is cached by a fingerprint of
 the chunk contents, so editing a document and re-ingesting (even at
@@ -265,6 +273,7 @@ Notes: `gemini-2.5-flash-lite` is no longer available to new users (404);
 main.py            # FastAPI app: settings, providers, retrieval, routes
 ingest.py          # chunk + embed docs/ into Chroma
 eval.py            # live eval: 4 real questions, retrieval + citations + refusal
+retrieval_eval.py  # offline BM25 ablation: unigrams vs +bigrams, Recall@k/MRR
 docs/gioi-thieu.md # sample knowledge base (Vietnamese, about RAG)
 tests/test_api.py  # API + chunking tests, no key needed
 tests/test_eval.py # offline eval-scorer tests, no server/key needed
