@@ -766,9 +766,24 @@ def index_terms(text: str) -> list[str]:
     ("hoc_may") flips that (1.881 vs 1.067) because the bigram is rare,
     so its IDF is high, and only a true phrase match earns it.
 
-    Pairs are formed on the raw token stream and kept only when both
-    sides are content words, so "học và máy" does not mint a "hoc_may"
-    term it never said. "_" cannot appear inside a token (_TOKEN_RE is
+    Pairs are formed on the raw token stream, so "học và máy" does not
+    mint a "hoc_may" term it never said. A pair is kept when its second
+    syllable is a content word; the first may be a stopword. That
+    asymmetry is the fix for compounds whose first syllable doubles as
+    a function word once accents are folded -- "sao lưu" (backup, "sao"
+    also means "why"), "đăng nhập" (log in, "đang" is the progressive
+    marker), "tối ưu" (optimise, "tôi" is "I"), "tự động" (automatic,
+    "từ" is "from"). Requiring both sides to be content words minted
+    no bigram for those, the query collapsed to one syllable, and
+    "sao lưu" was the ablation's one remaining Recall@1 miss
+    (retrieval_eval.py). The reverse shape stays excluded: a content
+    word followed by a stopword ("lưu là") is grammar, not a compound,
+    and stopword+stopword ("của tôi") mints nothing either. Common
+    stopword-first pairs that are not compounds ("của hệ") do get
+    minted; they occur everywhere, so their IDF is near zero and they
+    barely move a score -- measured cost on the ablation corpus is
+    average indexed terms per chunk 17.5 -> 19.0, for Recall@1
+    0.917 -> 1.000. "_" cannot appear inside a token (_TOKEN_RE is
     [a-z0-9]+), so bigram terms never collide with unigrams.
     """
     raw = _TOKEN_RE.findall(fold_accents(text).lower())
@@ -776,7 +791,7 @@ def index_terms(text: str) -> list[str]:
     terms += [
         f"{a}_{b}"
         for a, b in zip(raw, raw[1:])
-        if _is_content(a) and _is_content(b)
+        if len(a) >= 2 and _is_content(b)
     ]
     return terms
 

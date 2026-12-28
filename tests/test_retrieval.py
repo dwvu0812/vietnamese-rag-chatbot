@@ -169,6 +169,24 @@ def test_bm25_diacritic_free_phrase_query_matches():
     assert ranked[0].source == "docs/ml.md"
 
 
+def test_bm25_stopword_first_compound_beats_scattered_syllables():
+    # "sao lưu" (backup): folded "sao" is a stopword ("why"), so this
+    # compound used to mint no bigram and the scattered chunk won on
+    # repeated "sao chép" + "lưu trữ". The sao_luu term flips it.
+    chunks = [
+        RetrievedChunk(
+            "docs/backup.md", 0,
+            "Sao lưu định kỳ phòng khi mất tập tin quan trọng.",
+        ),
+        RetrievedChunk(
+            "docs/copy.md", 0,
+            "Sao chép văn bản, lưu trữ hồ sơ, sao chép thêm một bản.",
+        ),
+    ]
+    ranked = BM25Index(chunks).search("sao lưu là gì", top_k=2)
+    assert ranked[0].source == "docs/backup.md"
+
+
 def test_index_terms_bigram_needs_true_adjacency():
     assert "hoc_may" in index_terms("học máy")
     # A stopword between the syllables means the phrase was not said.

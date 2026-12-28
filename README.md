@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 148 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 150 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -63,15 +63,22 @@ bigram terms ("hoc_may"): Vietnamese words are compounds, and
 syllable-only scoring ranked a chunk where "học" and "máy" merely
 co-occur above the chunk that actually says "học máy" (measured
 1.079 vs 0.924 on a 3-chunk corpus; bigrams flip it to 1.881 vs
-1.067). Pairs spanning a stopword ("học và máy") mint no bigram.
+1.067). Pairs spanning a stopword ("học và máy") mint no bigram,
+but a stopword may start one: compounds like "sao lưu" (backup —
+folded "sao" also means "why"), "đăng nhập" and "tối ưu" have a
+first syllable that doubles as a function word, so a pair is kept
+whenever its second syllable is a content word (content+stopword
+and stopword+stopword still mint nothing).
 That one example is now an ablation, not an anecdote:
 `retrieval_eval.py` runs 12 compound queries over a 24-chunk corpus
 (each target chunk says the compound; each distractor repeats the
-syllables scattered) and measures Recall@1 0.250 → 0.917 and MRR
-0.625 → 0.958 with bigrams, Recall@3 1.000 either way. The one
-remaining miss is "sao lưu" (backup): "sao" is a stopword (it also
-means "why"), so no bigram is minted and the query collapses to
-"luu" — a known limit, pinned by a test, not hidden.
+syllables scattered) and measures Recall@1 0.250 → 1.000 and MRR
+0.625 → 1.000 with bigrams, Recall@3 1.000 either way. The
+stopword-first rule closed the last miss ("sao lưu", 0.917 → 1.000)
+at a measured index cost of 17.5 → 19.0 average terms per chunk,
+since non-compound pairs like "của hệ" are minted too and rely on
+near-zero IDF to stay harmless — priced on 24 synthetic chunks,
+not claimed for a real corpus.
 No embedding key? Retrieval degrades to BM25-only
 instead of no context. The BM25 index is cached by a fingerprint of
 the chunk contents, so editing a document and re-ingesting (even at

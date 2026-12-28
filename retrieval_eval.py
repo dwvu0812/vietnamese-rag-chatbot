@@ -27,15 +27,23 @@ Measured 2026-12-27: unigrams Recall@1 0.250 / MRR 0.625, bigrams
 0.917 / 0.958 (Recall@3 1.000 both -- the relevant chunk was never
 lost, just outranked, which matters because only top-3 chunks reach
 the prompt and rank 1 anchors the answer). The one remaining miss
-is instructive: "sao lưu" (backup) gets no bigram at all, because
-"sao" is a stopword (it also means "why"), so the query collapses
-to the single syllable "luu" and the distractor still wins.
+was instructive: "sao lưu" (backup) got no bigram at all, because
+"sao" is a stopword (it also means "why"), so the query collapsed
+to the single syllable "luu" and the distractor still won.
 "đăng nhập" and "tối ưu" have the same stopword-first-syllable
-shape ("đang" = progressive marker, "tôi" = I) and survive only
-because their second syllable is rare. Fixing that -- minting a
-bigram when a stopword is glued to a content word, without minting
-every "của hệ" in the corpus -- is the next measured step, not
-something to guess at here.
+shape ("đang" = progressive marker, "tôi" = I) and survived only
+because their second syllable is rare.
+
+Measured 2026-12-28, after index_terms started minting a bigram
+whenever the second syllable is a content word (the first may be a
+stopword; content+stopword and stopword+stopword still mint
+nothing): bigrams Recall@1 1.000 / MRR 1.000 on the same 12 queries,
+unigrams unchanged. The cost is index size, not ranking damage on
+this set: average indexed terms per chunk 17.5 -> 19.0, because
+non-compound stopword-first pairs ("của hệ") are minted too and
+rely on near-zero IDF to stay harmless. That trade is measured on
+24 synthetic chunks; a real corpus with different stopword-pair
+frequencies could price it differently.
 
 Run: python retrieval_eval.py
 """

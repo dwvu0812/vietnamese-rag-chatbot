@@ -47,18 +47,32 @@ def test_bigrams_beat_unigrams_on_compound_set():
     # future change that moves them has to say so in the diff.
     assert uni["recall_at_1"] == pytest.approx(0.25)
     assert uni["mrr"] == pytest.approx(0.625)
-    assert bi["recall_at_1"] == pytest.approx(11 / 12)
-    assert bi["mrr"] == pytest.approx(0.958333, abs=1e-5)
+    # 2026-12-28: stopword-first bigrams ("sao_luu") closed the one
+    # remaining miss, 11/12 -> 12/12; MRR 0.958 -> 1.000.
+    assert bi["recall_at_1"] == pytest.approx(1.0)
+    assert bi["mrr"] == pytest.approx(1.0)
     assert uni["recall_at_3"] == bi["recall_at_3"] == 1.0
 
 
-def test_stopword_first_syllable_compounds_get_no_bigram():
-    # Known limit, pinned: "sao"/"đang"/"tôi" are stopwords, so these
-    # compounds mint no bigram and the query collapses to one syllable.
-    # "sao lưu" is the ablation's one remaining Recall@1 miss.
-    assert index_terms("sao lưu là gì") == ["luu"]
-    assert index_terms("đăng nhập") == ["nhap"]
-    assert index_terms("tối ưu") == ["uu"]
+def test_stopword_first_syllable_compounds_mint_bigram():
+    # "sao"/"đang"/"tôi"/"từ" are stopwords in one reading and the
+    # first syllable of a compound in another. The bigram is minted
+    # on the content second syllable, so the query no longer
+    # collapses to one syllable -- "sao lưu" was the ablation's one
+    # Recall@1 miss before this.
+    assert index_terms("sao lưu là gì") == ["luu", "sao_luu"]
+    assert index_terms("đăng nhập") == ["nhap", "dang_nhap"]
+    assert index_terms("tối ưu") == ["uu", "toi_uu"]
+    assert index_terms("tự động") == ["dong", "tu_dong"]
     assert "hoc_may" in index_terms("học máy là gì")
     chunks, queries = build_corpus()
     assert len(chunks) == 24 and len(queries) == 12
+
+
+def test_grammar_pairs_mint_no_bigram():
+    # The asymmetry is deliberate: content+stopword and
+    # stopword+stopword are grammar, not compounds.
+    assert index_terms("lưu là") == ["luu"]
+    assert index_terms("của tôi") == []
+    # A stopword between syllables still breaks the compound.
+    assert "hoc_may" not in index_terms("học và máy")
