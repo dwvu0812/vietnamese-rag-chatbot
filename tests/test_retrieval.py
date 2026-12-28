@@ -195,6 +195,42 @@ def test_index_terms_bigram_needs_true_adjacency():
     assert index_terms("BM25") == ["bm25"]
 
 
+def test_index_terms_bigram_never_spans_clause_boundary():
+    # The token stream alone cannot see punctuation: "Học. Máy tính."
+    # tokenizes like "học máy tính" and used to mint a "hoc_may" phrase
+    # term the text never said. Sentence/clause breaks and newlines
+    # (headings, list items) are boundaries; the true compound inside
+    # one clause still mints.
+    for text in (
+        "Học. Máy tính để bàn.",
+        "Học, máy tính và bàn phím",
+        "Tiêu đề học\nMáy tính để bàn",
+        "Học; máy tính; bàn phím",
+        "Học: máy tính",
+    ):
+        assert "hoc_may" not in index_terms(text), text
+    assert "may_tinh" in index_terms("Học. Máy tính để bàn.")
+    assert "hoc_may" in index_terms("Học máy là nhánh AI.")
+
+
+def test_bm25_boundary_repeat_does_not_beat_true_phrase():
+    # A chunk repeating the boundary shape ("Học. Máy tính.") earned
+    # the hoc_may bigram twice and outranked the chunk that actually
+    # says the compound (0.931 vs 0.447 before the boundary fix).
+    chunks = [
+        RetrievedChunk(
+            "docs/phrase.md", 0,
+            "Học máy là nhánh của trí tuệ nhân tạo hiện đại trong hệ "
+            "thống lớn của công ty phần mềm hôm nay.",
+        ),
+        RetrievedChunk(
+            "docs/boundary.md", 0, "Học. Máy tính. Học. Máy tính."
+        ),
+    ]
+    ranked = BM25Index(chunks).search("học máy là gì", top_k=2)
+    assert ranked[0].source == "docs/phrase.md"
+
+
 def test_bm25_single_word_query_still_ranks():
     ranked = BM25Index(CHUNKS).search("BM25", top_k=3)
     assert ranked[0].source == "docs/bm25.md"

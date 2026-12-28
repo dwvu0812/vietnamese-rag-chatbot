@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 150 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 152 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -64,6 +64,12 @@ syllable-only scoring ranked a chunk where "học" and "máy" merely
 co-occur above the chunk that actually says "học máy" (measured
 1.079 vs 0.924 on a 3-chunk corpus; bigrams flip it to 1.881 vs
 1.067). Pairs spanning a stopword ("học và máy") mint no bigram,
+and neither do pairs spanning punctuation or a newline: "Học. Máy
+tính." tokenizes exactly like "học máy tính", so the token stream
+alone minted a "hoc_may" phrase the text never said — a chunk
+repeating that boundary shape outranked the true-phrase chunk
+(0.931 vs 0.447 on a 2-chunk corpus; 0.648 vs 0.830 after clause
+boundaries were honoured),
 but a stopword may start one: compounds like "sao lưu" (backup —
 folded "sao" also means "why"), "đăng nhập" and "tối ưu" have a
 first syllable that doubles as a function word, so a pair is kept

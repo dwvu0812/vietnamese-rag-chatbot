@@ -721,6 +721,14 @@ class RetrievedChunk:
 # ---------------------------------------------------------------------------
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+# Clause/sentence boundaries a compound bigram must never span. The raw
+# token stream alone cannot see them: "Học. Máy tính." tokenizes exactly
+# like "học máy tính", so it minted a "hoc_may" phrase term the text
+# never said -- and a chunk repeating that boundary shape outranked the
+# chunk that actually says "học máy" (0.931 vs 0.447 on a 2-chunk
+# corpus). Hyphen is deliberately absent: "machine-learning" is one
+# compound, not two clauses.
+_BOUNDARY_RE = re.compile(r"[.!?;:,()\[\]{}<>\"'“”‘’\n\r|/\\•·—–]+")
 # Folded Vietnamese + English function words. Content words stay, even
 # short ones like "rag"/"ai" (>= 2 chars kept for that reason).
 _STOPWORDS = {
@@ -766,8 +774,11 @@ def index_terms(text: str) -> list[str]:
     ("hoc_may") flips that (1.881 vs 1.067) because the bigram is rare,
     so its IDF is high, and only a true phrase match earns it.
 
-    Pairs are formed on the raw token stream, so "học và máy" does not
-    mint a "hoc_may" term it never said. A pair is kept when its second
+    Pairs are formed on the raw token stream within one clause, so
+    "học và máy" does not mint a "hoc_may" term it never said, and
+    neither does "Học. Máy tính." -- punctuation and newlines are
+    boundaries (_BOUNDARY_RE), because the token stream alone cannot
+    tell a sentence break from a space. A pair is kept when its second
     syllable is a content word; the first may be a stopword. That
     asymmetry is the fix for compounds whose first syllable doubles as
     a function word once accents are folded -- "sao lưu" (backup, "sao"
@@ -786,13 +797,15 @@ def index_terms(text: str) -> list[str]:
     0.917 -> 1.000. "_" cannot appear inside a token (_TOKEN_RE is
     [a-z0-9]+), so bigram terms never collide with unigrams.
     """
-    raw = _TOKEN_RE.findall(fold_accents(text).lower())
-    terms = [t for t in raw if _is_content(t)]
-    terms += [
-        f"{a}_{b}"
-        for a, b in zip(raw, raw[1:])
-        if len(a) >= 2 and _is_content(b)
-    ]
+    folded = fold_accents(text).lower()
+    terms = [t for t in _TOKEN_RE.findall(folded) if _is_content(t)]
+    for clause in _BOUNDARY_RE.split(folded):
+        raw = _TOKEN_RE.findall(clause)
+        terms += [
+            f"{a}_{b}"
+            for a, b in zip(raw, raw[1:])
+            if len(a) >= 2 and _is_content(b)
+        ]
     return terms
 
 
