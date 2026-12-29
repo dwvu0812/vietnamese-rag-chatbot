@@ -1319,7 +1319,19 @@ def _client_ip(request: Request) -> str:
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if request.url.path not in ("/chat", "/chat/stream"):
+    # POST only: this middleware wraps the CORS middleware (added
+    # earlier, so it sits inside), so a browser's OPTIONS preflight
+    # reached the limiter first and every real chat cost two hits --
+    # the effective limit was half the configured one. Worse, once
+    # the limit was hit the preflight itself got the 429, without
+    # CORS headers, so the browser reported a CORS failure and the
+    # client never saw the honest Retry-After. A GET on /chat (405)
+    # burned quota the same way. Only the POST that can actually
+    # call the LLM counts.
+    if request.method != "POST" or request.url.path not in (
+        "/chat",
+        "/chat/stream",
+    ):
         return await call_next(request)
     client_ip = _client_ip(request)
     retry_after = _check_rate_limit(client_ip)

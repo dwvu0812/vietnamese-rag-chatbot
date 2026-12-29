@@ -173,3 +173,51 @@ def test_trusted_proxy_malformed_forwarded_falls_back_to_peer(monkeypatch):
         assert resp.status_code == 429
     finally:
         app.dependency_overrides.clear()
+
+
+def test_cors_preflight_does_not_consume_or_hit_the_limit():
+    # The limiter wraps the CORS middleware, so preflights used to
+    # count as hits: every browser chat cost two of the allowance,
+    # and once limited, the preflight itself got a CORS-less 429
+    # that browsers surface as a CORS error, hiding Retry-After.
+    preflight = {
+        "Origin": "http://localhost:3000",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type",
+    }
+    try:
+        client = _chat_client()
+        for _ in range(5):
+            resp = client.options("/chat", headers=preflight)
+            assert resp.status_code == 200
+        # Full allowance still available for real chats.
+        for _ in range(3):
+            resp = client.post("/chat", json={"question": "RAG là gì?"})
+            assert resp.status_code == 200
+        assert (
+            client.post("/chat", json={"question": "RAG là gì?"}).status_code
+            == 429
+        )
+        # Limited, but the preflight still passes with CORS headers,
+        # so the browser lets the POST through to see the real 429.
+        resp = client.options("/chat", headers=preflight)
+        assert resp.status_code == 200
+        assert resp.headers["access-control-allow-origin"] == (
+            "http://localhost:3000"
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_non_post_chat_requests_do_not_consume_the_limit():
+    # A GET on /chat is a 405 that never reaches the LLM; it must
+    # not burn the allowance real questions need.
+    try:
+        client = _chat_client()
+        for _ in range(5):
+            assert client.get("/chat").status_code == 405
+        for _ in range(3):
+            resp = client.post("/chat", json={"question": "RAG là gì?"})
+            assert resp.status_code == 200
+    finally:
+        app.dependency_overrides.clear()
