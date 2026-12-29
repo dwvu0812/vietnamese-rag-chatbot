@@ -589,3 +589,67 @@ def test_security_headers_never_overwrite_downstream():
     assert headers[b"cache-control"] == b"public, max-age=60"
     assert headers[b"x-content-type-options"] == b"nosniff"
     assert headers[b"referrer-policy"] == b"no-referrer"
+
+# --- Empty provider answers ------------------------------------------------
+
+
+class EmptyProvider:
+    name = "fake:empty"
+
+    def generate(self, system_prompt: str, question: str) -> str:
+        # What a Gemini safety-blocked candidate (no content parts)
+        # and an empty OpenAI completion both collapse to.
+        return ""
+
+
+class WhitespaceProvider:
+    name = "fake:whitespace"
+
+    def generate(self, system_prompt: str, question: str) -> str:
+        return "  \n  "
+
+
+def test_chat_empty_provider_answer_is_502_not_cited_200():
+    chunks = [RetrievedChunk("docs/gioi-thieu.md", 0, "RAG la Retrieval")]
+    app.dependency_overrides[main.get_llm_provider] = lambda: EmptyProvider()
+    app.dependency_overrides[main.get_retriever] = lambda: FakeRetriever(chunks)
+    resp = TestClient(app).post("/chat", json={"question": "RAG là gì?"})
+    assert resp.status_code == 502
+    assert "empty" in resp.json()["detail"]
+
+
+def test_chat_whitespace_provider_answer_is_502():
+    app.dependency_overrides[main.get_llm_provider] = (
+        lambda: WhitespaceProvider()
+    )
+    app.dependency_overrides[main.get_retriever] = lambda: FakeRetriever()
+    resp = TestClient(app).post("/chat", json={"question": "RAG là gì?"})
+    assert resp.status_code == 502
+    assert "empty" in resp.json()["detail"]
+
+
+class StreamingEmptyProvider:
+    name = "fake:streaming-empty"
+
+    def generate(self, system_prompt: str, question: str) -> str:
+        return ""
+
+    def generate_stream(self, system_prompt: str, question: str):
+        yield "   "
+
+
+def test_chat_stream_empty_answer_is_error_event_not_done():
+    # With chunks retrieved the whitespace is held as a possible
+    # refusal prefix, so nothing streams; the blank final answer
+    # then arrives as the error event, never a done with answer="".
+    chunks = [RetrievedChunk("docs/gioi-thieu.md", 0, "RAG la Retrieval")]
+    app.dependency_overrides[main.get_llm_provider] = (
+        lambda: StreamingEmptyProvider()
+    )
+    app.dependency_overrides[main.get_retriever] = lambda: FakeRetriever(chunks)
+    resp = TestClient(app).post("/chat/stream", json={"question": "RAG là gì?"})
+    assert resp.status_code == 200  # headers already sent
+    events = _parse_sse(resp.text)
+    assert [name for name, _ in events] == ["error"]
+    assert events[0][1]["status"] == 502
+    assert "empty" in events[0][1]["detail"]

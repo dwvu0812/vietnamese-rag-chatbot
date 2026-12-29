@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 152 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 155 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -111,7 +111,11 @@ with `citations: []` — a broken vector store never takes the API down.
   are set.
 - **Retries + timeouts:** transient provider errors (429 / 5xx) are
   retried with exponential backoff, up to 3 attempts, 60s timeout.
-  A 400 from the provider is not retried.
+  A 400 from the provider is not retried. An empty or whitespace-only
+  answer — a Gemini safety-blocked candidate carries no content
+  parts — is a provider failure too: `502` on `/chat`, the `error`
+  event on `/chat/stream`, never a `200` with citations attached to
+  no answer.
 - **Observability:** structured JSON logs, `X-Request-ID` on every
   response (a client-supplied id is honoured only if it is a bounded
   log-safe token — at most 128 chars of `[A-Za-z0-9._:-]` starting

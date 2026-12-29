@@ -1634,6 +1634,21 @@ def _final_response(
     retrieval_ms: float | None = None,
     generation_ms: float | None = None,
 ) -> ChatResponse:
+    if not answer.strip():
+        # An empty answer is a provider failure, not an answer: a
+        # Gemini safety-blocked candidate arrives with no content
+        # parts and an OpenAI completion can carry empty content,
+        # and both collapsed to "" here -- a 200 with citations
+        # attached to no answer and refused=false, so the client
+        # could not tell "the model said nothing" from a real reply.
+        # It is also not a grounded refusal (the model never said
+        # the documents do not cover the question), so it must not
+        # borrow refused=true either. 502, like every other provider
+        # failure; /chat/stream turns this into its error event.
+        raise HTTPException(
+            status_code=502,
+            detail="LLM provider returned an empty answer",
+        )
     # Only a grounded answer can refuse: without retrieval the model
     # answers from its own knowledge and was never told the sentinel.
     refused = bool(chunks) and _is_refusal(answer)
@@ -1759,16 +1774,27 @@ def chat_stream(
             logger.exception("stream failed mid-answer")
             yield _sse("error", {"detail": "internal error", "status": 500})
             return
-        final = _final_response(
-            "".join(answer_parts),
-            chunks,
-            provider,
-            len(payload.history),
-            retrieval_ms=retrieval_ms,
-            # Whole generation span, first token request to last token —
-            # ttft_ms below splits out how much of it was waiting.
-            generation_ms=round((time.monotonic() - started) * 1000, 1),
-        )
+        try:
+            final = _final_response(
+                "".join(answer_parts),
+                chunks,
+                provider,
+                len(payload.history),
+                retrieval_ms=retrieval_ms,
+                # Whole generation span, first token request to last
+                # token -- ttft_ms below splits out how much of it
+                # was waiting.
+                generation_ms=round((time.monotonic() - started) * 1000, 1),
+            )
+        except HTTPException as exc:
+            # Blank streamed answer: same error-event contract as a
+            # mid-stream provider failure, since the 200 status and
+            # headers are already sent.
+            yield _sse(
+                "error",
+                {"detail": str(exc.detail), "status": exc.status_code},
+            )
+            return
         payload_done = final.model_dump()
         payload_done["ttft_ms"] = ttft_ms
         payload_done["stream_chunks"] = emitted
