@@ -78,3 +78,51 @@ def test_embed_failure_with_reset_keeps_existing_collection(
     with pytest.raises(RuntimeError, match="embedding provider down"):
         ingest.main()
     assert deleted == []
+
+
+class FakeStoredCollection:
+    """Existing index contents for prune tests: id -> source metadata."""
+
+    def __init__(self, stored):
+        self.stored = stored
+        self.deleted = []
+
+    def get(self, include=None):
+        return {
+            "ids": list(self.stored),
+            "metadatas": [{"source": s} for s in self.stored.values()],
+        }
+
+    def delete(self, ids):
+        self.deleted.append(ids)
+
+
+def test_prune_deletes_tail_chunks_of_shrunk_document():
+    collection = FakeStoredCollection(
+        {
+            "docs/a.md-0": "docs/a.md",
+            "docs/a.md-1": "docs/a.md",
+            "docs/a.md-2": "docs/a.md",
+        }
+    )
+    pruned = ingest.prune_stale_chunks(
+        collection, [("docs/a.md", 0, "mot"), ("docs/a.md", 1, "hai")]
+    )
+    assert pruned == 1
+    assert collection.deleted == [["docs/a.md-2"]]
+
+
+def test_prune_leaves_other_sources_alone():
+    collection = FakeStoredCollection(
+        {"docs/a.md-0": "docs/a.md", "other/b.md-5": "other/b.md"}
+    )
+    pruned = ingest.prune_stale_chunks(collection, [("docs/a.md", 0, "mot")])
+    assert pruned == 0
+    assert collection.deleted == []
+
+
+def test_prune_no_stale_chunks_makes_no_delete_call():
+    collection = FakeStoredCollection({"docs/a.md-0": "docs/a.md"})
+    pruned = ingest.prune_stale_chunks(collection, [("docs/a.md", 0, "mot")])
+    assert pruned == 0
+    assert collection.deleted == []

@@ -81,6 +81,32 @@ def write_chunks(collection, chunks, embeddings) -> None:
     )
 
 
+def prune_stale_chunks(collection, chunks) -> int:
+    """Delete chunks this run superseded but upsert cannot reach.
+
+    Upsert replaces ids that still exist; when a document shrinks, its
+    old tail chunks (``docs/a.md-7`` after the doc now ends at ``-4``)
+    keep their ids and stay retrievable, so /chat keeps citing text
+    the operator deleted. Prune is scoped to sources present in this
+    run: chunks from a different --docs-dir sharing the collection are
+    left alone, and removing a file entirely still needs --reset.
+    Returns how many stale chunks were deleted."""
+    new_ids = {f"{source}-{i}" for source, i, _ in chunks}
+    sources = {source for source, _, _ in chunks}
+    existing = collection.get(include=["metadatas"])
+    stale = [
+        chunk_id
+        for chunk_id, metadata in zip(
+            existing["ids"], existing["metadatas"], strict=True
+        )
+        if (metadata or {}).get("source") in sources
+        and chunk_id not in new_ids
+    ]
+    if stale:
+        collection.delete(ids=stale)
+    return len(stale)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Index docs/ into Chroma.")
     parser.add_argument("--docs-dir", default="docs")
@@ -126,6 +152,11 @@ def main() -> int:
             pass
     collection = client.get_or_create_collection(settings.chroma_collection)
     write_chunks(collection, chunks, embeddings)
+    # After the upsert, never before: if writing fails the old index
+    # (stale tail included) is still the one serving.
+    pruned = prune_stale_chunks(collection, chunks)
+    if pruned:
+        logger.info("Da xoa %d chunk cu khong con trong tai lieu.", pruned)
     logger.info(
         "Da nap %d chunk vao Chroma (%s, collection %r).",
         len(chunks), args.chroma_path, settings.chroma_collection,
