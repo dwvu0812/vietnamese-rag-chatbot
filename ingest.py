@@ -65,6 +65,22 @@ def chunk_documents(
     return chunks
 
 
+def write_chunks(collection, chunks, embeddings) -> None:
+    """Upsert, not add: re-running ingest over the same docs must be
+    idempotent. ``add`` with ids that already exist is an error (or a
+    silent skip, depending on Chroma version), so a plain re-ingest
+    after editing a document either crashed or kept serving the old
+    chunk text under the same id."""
+    collection.upsert(
+        ids=[f"{source}-{i}" for source, i, _ in chunks],
+        documents=[chunk for _, _, chunk in chunks],
+        metadatas=[
+            {"source": source, "chunk_index": i} for source, i, _ in chunks
+        ],
+        embeddings=embeddings,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Index docs/ into Chroma.")
     parser.add_argument("--docs-dir", default="docs")
@@ -93,6 +109,12 @@ def main() -> int:
     chunks = chunk_documents(documents)
     logger.info("Tim thay %d file, chia thanh %d chunk.", len(documents), len(chunks))
 
+    # Embed BEFORE touching the store. With --reset the old order
+    # deleted the collection first, so a provider failure halfway
+    # through embedding (quota, timeout, bad key) left the running
+    # app with no index at all instead of the previous one.
+    embeddings = [embed_text(chunk) for _, _, chunk in chunks]
+
     import chromadb
 
     client = chromadb.PersistentClient(path=args.chroma_path)
@@ -103,16 +125,7 @@ def main() -> int:
         except Exception:  # noqa: BLE001 - collection may not exist yet
             pass
     collection = client.get_or_create_collection(settings.chroma_collection)
-
-    embeddings = [embed_text(chunk) for _, _, chunk in chunks]
-    collection.add(
-        ids=[f"{source}-{i}" for source, i, _ in chunks],
-        documents=[chunk for _, _, chunk in chunks],
-        metadatas=[
-            {"source": source, "chunk_index": i} for source, i, _ in chunks
-        ],
-        embeddings=embeddings,
-    )
+    write_chunks(collection, chunks, embeddings)
     logger.info(
         "Da nap %d chunk vao Chroma (%s, collection %r).",
         len(chunks), args.chroma_path, settings.chroma_collection,
