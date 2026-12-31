@@ -1375,7 +1375,17 @@ def health():
 def ready(retriever: ChromaRetriever = Depends(get_retriever)):
     """Readiness: can this instance actually answer a question?"""
     retrieval_available = retriever.available()
-    status = "ok" if settings.llm_configured else "degraded"
+    # Both halves, not just the key: with an empty/broken vector
+    # store /chat still answers, but ungrounded from the LLM alone
+    # (see _prepare), so reporting "ok" here told an orchestrator
+    # trusting the status field that a citation-less instance was
+    # fully ready. HTTP stays 200 either way -- degraded is a
+    # state to surface, and the Docker smoke check curls -f.
+    status = (
+        "ok"
+        if settings.llm_configured and retrieval_available
+        else "degraded"
+    )
     return ReadyResponse(
         status=status,
         provider=settings.provider_name,

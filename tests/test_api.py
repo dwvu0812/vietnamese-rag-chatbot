@@ -52,6 +52,37 @@ def test_ready_reports_retrieval():
     assert resp.json()["retrieval_available"] is True
 
 
+def test_ready_ok_only_with_llm_and_retrieval(monkeypatch):
+    monkeypatch.setattr(main.settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(main.settings, "gemini_api_key", None)
+    client = make_client(chunks=[RetrievedChunk("docs/a.md", 0, "hello")])
+    body = client.get("/ready").json()
+    assert body["status"] == "ok"
+    assert body["retrieval_available"] is True
+
+
+def test_ready_degraded_when_retrieval_empty_despite_llm(monkeypatch):
+    # An empty/broken store leaves /chat answering ungrounded, so a
+    # configured key alone must not report ready.
+    monkeypatch.setattr(main.settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(main.settings, "gemini_api_key", None)
+    client = make_client()
+    resp = client.get("/ready")
+    assert resp.status_code == 200  # degraded is surfaced, not fatal
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert body["retrieval_available"] is False
+
+
+def test_ready_degraded_without_llm_despite_retrieval(monkeypatch):
+    monkeypatch.setattr(main.settings, "openai_api_key", None)
+    monkeypatch.setattr(main.settings, "gemini_api_key", None)
+    client = make_client(chunks=[RetrievedChunk("docs/a.md", 0, "hello")])
+    body = client.get("/ready").json()
+    assert body["status"] == "degraded"
+    assert body["retrieval_available"] is True
+
+
 def test_chat_empty_question_rejected():
     client = make_client()
     assert client.post("/chat", json={"question": ""}).status_code == 422
