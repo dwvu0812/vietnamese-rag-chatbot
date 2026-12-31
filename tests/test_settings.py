@@ -319,3 +319,30 @@ def test_trust_proxy_headers_typo_fails_at_startup(monkeypatch):
 def test_trust_proxy_headers_non_bool_rejected():
     with pytest.raises(TypeError, match="TRUST_PROXY_HEADERS"):
         Settings(trust_proxy_headers="yes")
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [("debug", "DEBUG"), (" Warning ", "WARNING"), ("error", "ERROR")],
+)
+def test_log_level_normalized(raw, expected):
+    # Case/space forms people actually type in .env files boot
+    # instead of crashing on logging's bare "Unknown level".
+    assert Settings(log_level=raw).log_level == expected
+
+
+@pytest.mark.parametrize("raw", ["verbose", "", "WARN"])
+def test_invalid_log_level_fails_at_startup_naming_knob(raw):
+    with pytest.raises(ValueError, match="LOG_LEVEL"):
+        Settings(log_level=raw)
+
+
+def test_invalid_log_level_env_fails_at_startup(monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "verbose")
+    with pytest.raises(ValueError, match="LOG_LEVEL"):
+        Settings()
+
+
+def test_log_level_non_string_rejected():
+    with pytest.raises(TypeError, match="LOG_LEVEL"):
+        Settings(log_level=10)

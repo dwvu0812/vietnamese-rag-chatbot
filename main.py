@@ -217,6 +217,10 @@ class Settings:
                 "TRUST_PROXY_HEADERS must be a boolean, "
                 f"got {self.trust_proxy_headers!r}"
             )
+        if not isinstance(self.log_level, str):
+            raise TypeError(
+                f"LOG_LEVEL must be a string, got {self.log_level!r}"
+            )
         if isinstance(self.llm_timeout_seconds, bool) or not isinstance(
             self.llm_timeout_seconds, (int, float)
         ):
@@ -255,6 +259,26 @@ class Settings:
             raise ValueError(
                 f"RETRIEVAL_TOP_K must be >= 1, got {self.retrieval_top_k}"
             )
+        # LOG_LEVEL went straight to logger.setLevel(.upper()), so
+        # "verbose", set-but-empty, or " debug " crashed startup
+        # with logging's bare "Unknown level" -- nothing naming the
+        # knob to fix. Normalize case/space forms and reject the
+        # rest here, naming LOG_LEVEL like every other knob. (The
+        # sibling agents closed this first; this repo still passed
+        # the raw value through.)
+        normalized_level = self.log_level.strip().upper()
+        if normalized_level not in (
+            "DEBUG",
+            "INFO",
+            "WARNING",
+            "ERROR",
+            "CRITICAL",
+        ):
+            raise ValueError(
+                "LOG_LEVEL must be one of DEBUG/INFO/WARNING/ERROR/"
+                f"CRITICAL, got {self.log_level!r}"
+            )
+        self.log_level = normalized_level
         # CORS is credentialed (allow_credentials=True below), so a
         # wildcard origin is never valid here: browsers reject
         # "*" + credentials, and an operator who sets
@@ -327,7 +351,7 @@ class Settings:
 
 
 settings = Settings()
-logger.setLevel(settings.log_level.upper())
+logger.setLevel(settings.log_level)
 GEMINI_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
     f"{settings.gemini_model}:generateContent"
