@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 174 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py + tests/test_ingest.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 177 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py + tests/test_ingest.py + tests/test_head_routes.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -11,8 +11,8 @@ and CI, not a notebook demo.
 
 ## What it does
 
-- `GET /health` — liveness, always cheap, no dependency checked.
-- `GET /ready` — readiness: `status: "ok"` only when an LLM is configured
+- `GET`/`HEAD /health` — liveness, always cheap, no dependency checked.
+- `GET`/`HEAD /ready` — readiness: `status: "ok"` only when an LLM is configured
   **and** retrieval is available; either half missing reports
   `"degraded"` (still HTTP 200), since a key with an empty store would
   otherwise look ready while `/chat` answers ungrounded.

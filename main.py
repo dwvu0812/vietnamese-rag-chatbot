@@ -1389,13 +1389,16 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 # ---------------------------------------------------------------------------
 
 
-@app.get("/health", response_model=HealthResponse)
+# HEAD is declared explicitly: current FastAPI/Starlette no longer
+# auto-adds it to GET routes, so uptime probes using HEAD got 405
+# on a healthy instance (verified in agent-observability, 2027-01-01).
+@app.api_route("/health", methods=["GET", "HEAD"], response_model=HealthResponse)
 def health():
     """Liveness only: the process is up. No dependency is checked here."""
     return HealthResponse(status="ok", provider=settings.provider_name)
 
 
-@app.get("/ready", response_model=ReadyResponse)
+@app.api_route("/ready", methods=["GET", "HEAD"], response_model=ReadyResponse)
 def ready(retriever: ChromaRetriever = Depends(get_retriever)):
     """Readiness: can this instance actually answer a question?"""
     retrieval_available = retriever.available()
