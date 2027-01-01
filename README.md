@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 177 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py + tests/test_ingest.py + tests/test_head_routes.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 181 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py + tests/test_ingest.py + tests/test_head_routes.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -295,7 +295,7 @@ Notes: `gemini-2.5-flash-lite` is no longer available to new users (404);
 
 ```
 main.py            # FastAPI app: settings, providers, retrieval, routes
-ingest.py          # chunk + embed docs/ into Chroma (embeds before --reset deletes; upsert + stale-tail prune, so re-runs are idempotent)
+ingest.py          # chunk + embed docs/ into Chroma (.md/.MD/.markdown, BOM stripped, non-UTF8 files skipped by name; embeds before --reset deletes; upsert + stale-tail prune, so re-runs are idempotent)
 eval.py            # live eval: 4 real questions, retrieval + citations + refusal
 retrieval_eval.py  # offline BM25 ablation: unigrams vs +bigrams, Recall@k/MRR
 docs/gioi-thieu.md # sample knowledge base (Vietnamese, about RAG)

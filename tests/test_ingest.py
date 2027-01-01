@@ -126,3 +126,45 @@ def test_prune_no_stale_chunks_makes_no_delete_call():
     pruned = ingest.prune_stale_chunks(collection, [("docs/a.md", 0, "mot")])
     assert pruned == 0
     assert collection.deleted == []
+
+
+def test_load_documents_accepts_uppercase_and_markdown_extensions(tmp_path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.md").write_text("noi dung a", encoding="utf-8")
+    (docs / "Guide.MD").write_text("noi dung guide", encoding="utf-8")
+    (docs / "notes.markdown").write_text("noi dung notes", encoding="utf-8")
+    (docs / "plain.txt").write_text("khong phai markdown", encoding="utf-8")
+    loaded = dict(ingest.load_documents(docs))
+    assert loaded == {
+        "docs/Guide.MD": "noi dung guide",
+        "docs/a.md": "noi dung a",
+        "docs/notes.markdown": "noi dung notes",
+    }
+
+
+def test_load_documents_strips_windows_bom(tmp_path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "bom.md").write_bytes(b"\xef\xbb\xbfnoi dung bom")
+    assert ingest.load_documents(docs) == [("docs/bom.md", "noi dung bom")]
+
+
+def test_load_documents_skips_non_utf8_file_and_names_it(tmp_path, caplog):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "good.md").write_text("noi dung tot", encoding="utf-8")
+    (docs / "bad.md").write_bytes(b"t\xe0i li\xe8u latin-1")
+    with caplog.at_level("ERROR", logger="ingest"):
+        loaded = ingest.load_documents(docs)
+    assert loaded == [("docs/good.md", "noi dung tot")]
+    assert "bad.md" in caplog.text
+
+
+def test_load_documents_finds_markdown_in_subdirectories(tmp_path):
+    docs = tmp_path / "docs"
+    (docs / "sub").mkdir(parents=True)
+    (docs / "sub" / "deep.Md").write_text("noi dung sau", encoding="utf-8")
+    assert ingest.load_documents(docs) == [
+        ("docs/sub/deep.Md", "noi dung sau")
+    ]

@@ -42,10 +42,31 @@ from main import embed_text, settings  # noqa: E402
 
 
 def load_documents(docs_dir: Path) -> list[tuple[str, str]]:
-    """Return [(source_name, text)] for every .md file under docs_dir."""
+    """Return [(source_name, text)] for every Markdown file under docs_dir.
+
+    Extension match is case-insensitive and accepts .markdown too:
+    ``rglob("*.md")`` is case-sensitive on Linux, so a doc exported as
+    ``Guide.MD`` (or saved as ``notes.markdown``) was silently never
+    indexed -- /chat then refused questions the operator believed
+    were covered. Decoding is utf-8-sig so a Windows BOM does not
+    ride into the first chunk and its citations. A file that is not
+    valid UTF-8 is skipped with an error naming it, like the empty
+    case: one stray latin-1 export used to crash the whole ingest
+    with a bare UnicodeDecodeError that named no file, blocking
+    every other document behind it.
+    """
     documents: list[tuple[str, str]] = []
-    for path in sorted(docs_dir.rglob("*.md")):
-        text = path.read_text(encoding="utf-8").strip()
+    paths = sorted(
+        path
+        for path in docs_dir.rglob("*")
+        if path.is_file() and path.suffix.lower() in {".md", ".markdown"}
+    )
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8-sig").strip()
+        except (UnicodeDecodeError, OSError) as exc:
+            logger.error("skip unreadable file: %s (%s)", path, exc)
+            continue
         if not text:
             logger.warning("skip empty file: %s", path)
             continue
