@@ -774,7 +774,23 @@ def fold_accents(text: str) -> str:
 
 
 def _is_content(token: str) -> bool:
-    return len(token) >= 2 and token not in _STOPWORDS
+    # A single digit is content, a single letter is not. The digit is
+    # often the only thing separating two chunks -- "Bước 1" vs
+    # "Bước 2", "Python 3" vs "Python 2", "lớp 5" vs "lớp 6" -- and
+    # dropping it made those chunks tie exactly in BM25 (0.912 vs
+    # 0.912 on a symmetric pair), so insertion order, not the
+    # question, decided which one ranked first. That matters most in
+    # BM25-only mode (no embedding key), where no vector side breaks
+    # the tie. Single letters stay dropped: folded Vietnamese
+    # function syllables ("ở" -> "o", "à" -> "a") would otherwise
+    # index as noise. A digit that occurs everywhere (numbered-list
+    # markers) earns a near-zero IDF, so keeping it costs nothing
+    # where it carries no signal. index_terms needs no change: a
+    # digit second syllable now also mints the phrase bigram
+    # ("buoc_1", "python_3").
+    if len(token) == 1:
+        return token.isdigit()
+    return token not in _STOPWORDS
 
 
 def tokenize(text: str) -> list[str]:

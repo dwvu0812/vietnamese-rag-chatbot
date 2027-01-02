@@ -239,3 +239,44 @@ def test_bm25_single_word_query_still_ranks():
 def test_bm25_phrase_query_no_match_returns_nothing():
     # Neither syllable appears anywhere: no candidates, not noise.
     assert BM25Index(PHRASE_CHUNKS).search("thời tiết", top_k=3) == []
+
+
+def test_tokenize_keeps_single_digit_drops_single_letter():
+    # The digit separates "Bước 1" from "Bước 2"; a folded single
+    # letter ("ở" -> "o") is a function syllable, not content.
+    assert tokenize("bước 1 cài Python 3") == ["buoc", "1", "cai", "python", "3"]
+    assert tokenize("ở nhà") == ["nha"]
+    # The phrase bigram mints too, so the pair matches as a unit.
+    assert "buoc_1" in index_terms("bước 1")
+    assert "python_3" in index_terms("Python 3")
+
+
+def test_bm25_single_digit_breaks_symmetric_tie():
+    # Identical chunks but for the digit tied exactly (0.912 vs
+    # 0.912) when the digit was dropped, so insertion order put the
+    # wrong step first. The asked-for step must win outright.
+    chunks = [
+        RetrievedChunk(
+            "docs/step2.md", 0, "Bước 2 trong quy trình cài đặt phần mềm."
+        ),
+        RetrievedChunk(
+            "docs/step1.md", 0, "Bước 1 trong quy trình cài đặt phần mềm."
+        ),
+    ]
+    ranked = BM25Index(chunks).search("bước 1 trong quy trình", top_k=2)
+    assert ranked[0].source == "docs/step1.md"
+    assert ranked[0].bm25_score > ranked[1].bm25_score
+
+
+def test_bm25_version_digit_ranks_named_version_first():
+    chunks = [
+        RetrievedChunk(
+            "docs/py2.md", 0, "Hướng dẫn cài Python 2 trên máy tính."
+        ),
+        RetrievedChunk(
+            "docs/py3.md", 0, "Hướng dẫn cài Python 3 trên máy tính."
+        ),
+    ]
+    ranked = BM25Index(chunks).search("cài Python 3", top_k=2)
+    assert ranked[0].source == "docs/py3.md"
+    assert ranked[0].bm25_score > ranked[1].bm25_score

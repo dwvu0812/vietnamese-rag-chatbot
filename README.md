@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/dwvu0812/vietnamese-rag-chatbot/actions/workflows/ci.yml)
 
-Tests: 181 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py + tests/test_ingest.py + tests/test_head_routes.py), run by GitHub Actions CI on every push and pull request to main.
+Tests: 184 pytest tests (tests/test_api.py + tests/test_eval.py + tests/test_retrieval.py + tests/test_retrieval_eval.py + tests/test_rate_limit.py + tests/test_latency.py + tests/test_settings.py + tests/test_guardrail.py + tests/test_ingest.py + tests/test_head_routes.py), run by GitHub Actions CI on every push and pull request to main.
 
 A Vietnamese chatbot API that answers from your own documents, built as a
 portfolio project for an AI Engineer pivot — and built the way clients
@@ -87,7 +87,11 @@ stopword-first rule closed the last miss ("sao lưu", 0.917 → 1.000)
 at a measured index cost of 17.5 → 19.0 average terms per chunk,
 since non-compound pairs like "của hệ" are minted too and rely on
 near-zero IDF to stay harmless — priced on 24 synthetic chunks,
-not claimed for a real corpus.
+not claimed for a real corpus. Single digits are content tokens
+("buoc_1", "python_3"): dropping them tied "Bước 1" and "Bước 2"
+chunks exactly in BM25, leaving rank to insertion order; single
+letters stay dropped, since folded function syllables ("ở" → "o")
+would index as noise.
 No embedding key? Retrieval degrades to BM25-only
 instead of no context. The BM25 index is cached by a fingerprint of
 the chunk contents, so editing a document and re-ingesting (even at
